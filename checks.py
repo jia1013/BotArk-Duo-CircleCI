@@ -62,3 +62,9 @@ class DuoChecks(unittest.TestCase):
     def test_retry(self):
         store=(V.parent/'Services/BotArkStore.swift').read_text()
         self.assertTrue('reconnectInFlight' in store and 'scheduleReconnect()' in store.split('public func reconnectDesktop()')[1].split('public func unpairDesktop')[0])
+    def test_immersive_muse(self):
+        page=(V/'StandaloneBotWebView.swift').read_text()
+        self.assertTrue('immersive: sizeClass == .regular && columns == .detailOnly' in root)
+        self.assertTrue('if !hideDuplicateHeader { chromeHeader }' in page)
+        self.assertTrue('bot?.platformId == .metaMuse' in page and 'host == "muse.ai"' in page)
+        self.assertTrue(page.index('.toolbar {') < page.index('private var chromeHeader'))

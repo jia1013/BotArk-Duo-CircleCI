@@ -9,6 +9,14 @@ struct StandaloneBotWebView: View {
     @Bindable var store: BotArkStore
     let botId: String
     let onBack: () -> Void
+    var immersive: Bool = false
+    @State private var showDetails = false
+
+    private var hideDuplicateHeader: Bool {
+        guard immersive, bot?.platformId == .metaMuse, loadError == nil, !showDetails,
+              let host = URL(string: currentUrlString)?.host?.lowercased() else { return false }
+        return host == "muse.ai" || host.hasSuffix(".muse.ai")
+    }
 
     @State private var currentUrlString: String = ""
     @State private var estimatedProgress: Double = 0
@@ -31,7 +39,7 @@ struct StandaloneBotWebView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            chromeHeader
+            if !hideDuplicateHeader { chromeHeader }
 
             ZStack(alignment: .top) {
                 StandaloneWKWebViewRepresentable(
@@ -89,6 +97,34 @@ struct StandaloneBotWebView: View {
             }
         }
         .background(ArkTheme.canvas.ignoresSafeArea())
+        .onChange(of: immersive) { _, _ in showDetails = false }
+        .toolbar {
+            if immersive && bot?.platformId == .metaMuse {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button { showDetails.toggle() } label: {
+                        Label(showDetails ? "收起账号栏" : "显示账号栏", systemImage: "person.crop.circle")
+                    }
+                }
+            }
+            if canGoBack {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { backTrigger = UUID() } label: { Label("网页后退", systemImage: "arrow.backward") }
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button { reloadToken = UUID() } label: { Label("刷新网页", systemImage: "arrow.clockwise") }
+            }
+            ToolbarItem(placement: .secondaryAction) {
+                Button {
+                    if let url = URL(string: currentUrlString.isEmpty ? targetUrl.absoluteString : currentUrlString) { openURL(url) }
+                } label: { Label("在 Safari 打开", systemImage: "safari") }
+            }
+            ToolbarItem(placement: .secondaryAction) {
+                Button(role: .destructive) { confirmDelete = true } label: {
+                    Label(String(localized: "Remove Standalone Bot"), systemImage: "trash")
+                }
+            }
+        }
         .confirmationDialog(String(localized: "Remove Standalone Bot?"), isPresented: $confirmDelete, titleVisibility: .visible) {
             Button(String(localized: "Remove and Clear Local Sign-In"), role: .destructive) {
                 let idToDelete = botId
@@ -135,26 +171,6 @@ struct StandaloneBotWebView: View {
 
             Spacer(minLength: 4)
 
-        }
-        .toolbar {
-            if canGoBack {
-                ToolbarItem(placement: .primaryAction) {
-                    Button { backTrigger = UUID() } label: { Label("网页后退", systemImage: "arrow.backward") }
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button { reloadToken = UUID() } label: { Label("刷新网页", systemImage: "arrow.clockwise") }
-            }
-            ToolbarItem(placement: .secondaryAction) {
-                Button {
-                    if let url = URL(string: currentUrlString.isEmpty ? targetUrl.absoluteString : currentUrlString) { openURL(url) }
-                } label: { Label("在 Safari 打开", systemImage: "safari") }
-            }
-            ToolbarItem(placement: .secondaryAction) {
-                Button(role: .destructive) { confirmDelete = true } label: {
-                    Label(String(localized: "Remove Standalone Bot"), systemImage: "trash")
-                }
-            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

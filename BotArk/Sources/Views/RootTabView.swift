@@ -152,7 +152,8 @@ struct RootTabView: View {
             Group {
                 if let id = activeChatBotId {
                     if store.snapshot.bots.first(where: { $0.id == id })?.isStandaloneWeb == true {
-                        StandaloneBotWebView(store: store, botId: id, onBack: closeChat).id(id)
+                        StandaloneBotWebView(store: store, botId: id, onBack: closeChat,
+                                             immersive: sizeClass == .regular && columns == .detailOnly).id(id)
                     } else {
                         ChatView(store: store, botId: id, onBack: closeChat, draft: Binding<String>(get: { chatDrafts[id] ?? "" }, set: { chatDrafts[id] = $0 })).id(id)
                     }
