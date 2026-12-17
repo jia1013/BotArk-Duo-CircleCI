@@ -1,0 +1,20 @@
+version: 2.1
+
+jobs:
+  unsigned:
+    macos:
+      xcode: "27.2.0"
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Build BotArk for iPhone Duo
+          command: bash build.sh
+      - store_artifacts:
+          path: artifacts
+          destination: BotArk
+
+workflows:
+  ios:
+    jobs:
+      - unsigned
