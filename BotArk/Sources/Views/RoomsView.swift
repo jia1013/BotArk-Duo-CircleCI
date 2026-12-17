@@ -259,6 +259,7 @@ struct RoomChatView: View {
     let onBack: () -> Void
 
     @Binding var draft: String
+    @State private var followsLatest = true
     @State private var showInspector = false
     @State private var showTasks = false
     @State private var sendError: String?
@@ -306,16 +307,6 @@ struct RoomChatView: View {
 
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 34, height: 34)
-                        .background(ArkTheme.surface, in: Circle())
-                        .overlay(Circle().strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(String(localized: "Back"))
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(room.title)
@@ -328,37 +319,9 @@ struct RoomChatView: View {
                 }
 
                 Spacer()
-
-                if room.running {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        store.stopRoom(roomId: room.id)
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 32, height: 32)
-                            .background(ArkTheme.rose, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(String(localized: "Stop Room"))
-                }
-
-                Button {
-                    showInspector = true
-                } label: {
-                    Image(systemName: "person.2.fill")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .frame(width: 34, height: 34)
-                        .background(ArkTheme.surface, in: Circle())
-                        .overlay(Circle().strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(String(localized: "Members and Tasks"))
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.vertical, 5)
 
             if !room.goal.isEmpty || room.taskCounts.total > 0 {
                 goalStrip(room)
@@ -445,7 +408,19 @@ struct RoomChatView: View {
                     .padding(.vertical, 10)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .onChange(of: room.messages.count) { _, _ in scrollToBottom(proxy: proxy, room: room) }
+                .modifier(DuoScrollTracking(follow: $followsLatest))
+                .overlay(alignment: .bottomTrailing) {
+                    if !followsLatest {
+                        Button {
+                            followsLatest = true
+                            scrollToBottom(proxy: proxy, room: room)
+                        } label: {
+                            Image(systemName: "arrow.down").frame(width: 44, height: 44)
+                                .background(.regularMaterial, in: Circle())
+                        }.accessibilityLabel("回到最新消息").padding(12)
+                    }
+                }
+                .onChange(of: room.messages.last?.id) { _, _ in scrollToBottom(proxy: proxy, room: room) }
                 .onChange(of: room.liveReply?.text) { _, _ in scrollToBottom(proxy: proxy, room: room) }
                 .onAppear { scrollToBottom(proxy: proxy, room: room) }
             }
@@ -525,6 +500,7 @@ struct RoomChatView: View {
                     let textToSend = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !textToSend.isEmpty else { return }
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    followsLatest = true
                     draft = ""
                     sendError = nil
                     Task {
@@ -544,17 +520,23 @@ struct RoomChatView: View {
                 .disabled(!ready)
                 .padding(4)
             }
-            .background(ArkTheme.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(ArkTheme.hairline, lineWidth: 0.9)
-            )
-            .shadow(color: ArkTheme.cardShadow, radius: 12, y: 4)
+            .modifier(DuoComposerSurface())
             .padding(.horizontal, 14)
             .padding(.top, 6)
             .padding(.bottom, 10)
         }
         .background(ArkTheme.canvas.ignoresSafeArea())
+        .toolbar {
+            if room.running {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { store.stopRoom(roomId: room.id) } label: { Label("停止", systemImage: "stop.fill") }
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button { showInspector = true } label: { Label("成员与任务", systemImage: "person.2.fill") }
+            }
+            ToolbarItem(placement: .primaryAction) { DuoReadingMenu() }
+        }
     }
 
     private func goalStrip(_ room: SyncedRoom) -> some View {
@@ -616,6 +598,7 @@ struct RoomChatView: View {
     }
 
     private func scrollToBottom(proxy: ScrollViewProxy, room: SyncedRoom) {
+        guard followsLatest else { return }
         withAnimation(.easeOut(duration: 0.18)) {
             if room.running {
                 proxy.scrollTo(room.liveReply != nil ? "live-reply" : "room-typing", anchor: .bottom)
@@ -869,11 +852,7 @@ private struct RoomMessageRow: View {
                             topTrailingRadius: 16,
                             style: .continuous
                         )
-                        markdownText(displayBody(message.text))
-                            .font(ArkFont.regular(13.5))
-                            .lineSpacing(3)
-                            .foregroundStyle(message.isUser ? ArkTheme.onInk : .primary)
-                            .textSelection(.enabled)
+                        DuoReadableText(raw: displayBody(message.text), outgoing: message.isUser)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 9)
                             .background(message.isUser ? ArkTheme.ink : ArkTheme.surface, in: bubbleShape)

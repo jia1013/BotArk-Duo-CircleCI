@@ -36,6 +36,7 @@ struct RootTabView: View {
     @State private var showAddPicker = false
     @State private var pendingWebPlatform: PlatformId? = nil
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var columns: NavigationSplitViewVisibility = .automatic
     @State private var secondID: String?
     @State private var chatColumn: NavigationSplitViewColumn = .sidebar
     @State private var roomColumn: NavigationSplitViewColumn = .sidebar
@@ -115,19 +116,17 @@ struct RootTabView: View {
 
     private func closeChat() {
         secondID = nil
+        columns = .all
         activeChatBotId = nil
         chatColumn = .sidebar
     }
 
     private var chats: some View {
-        NavigationSplitView(preferredCompactColumn: $chatColumn) {
+        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $chatColumn) {
             Group {
                 if sizeClass == .regular, let id = secondID, secondID != activeChatBotId,
                    let other = store.snapshot.bots.first(where: { $0.id == id }) {
                     VStack(spacing: 0) {
-                        Button { secondID = nil } label: {
-                            Label("返回会话列表", systemImage: "list.bullet").frame(maxWidth: .infinity, minHeight: 44)
-                        }
                         if other.isStandaloneWeb {
                             StandaloneBotWebView(store: store, botId: id, onBack: { secondID = nil }).id(id)
                         } else {
@@ -139,6 +138,13 @@ struct RootTabView: View {
                     BotListView(store: store, showQRScanner: $showQRScanner, showAddPicker: $showAddPicker,
                                 onPickPlatform: handlePickPlatform, onSelectBot: openBotDetail,
                                 primaryID: activeChatBotId, onCompare: { secondID = $0 })
+                }
+            }
+            .toolbar {
+                if sizeClass == .regular, secondID != nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { secondID = nil } label: { Label("结束并排", systemImage: "list.bullet") }
+                    }
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -154,7 +160,20 @@ struct RootTabView: View {
                     ContentUnavailableView(BotArkTab.chats.label, systemImage: BotArkTab.chats.icon)
                 }
             }
-            .navigationBarBackButtonHidden(true)
+            .toolbar {
+                if sizeClass == .regular, activeChatBotId != nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { closeChat() } label: { Label("返回会话列表", systemImage: "chevron.backward") }
+                    }
+                    ToolbarItem(placement: .secondaryAction) {
+                        Button {
+                            withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+                        } label: {
+                            Label(columns == .detailOnly ? "显示列表" : "沉浸阅读", systemImage: "sidebar.left")
+                        }
+                    }
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
         }
         .navigationSplitViewStyle(.balanced)
@@ -178,7 +197,15 @@ struct RootTabView: View {
                     ContentUnavailableView(BotArkTab.rooms.label, systemImage: BotArkTab.rooms.icon)
                 }
             }
-            .navigationBarBackButtonHidden(true)
+            .toolbar {
+                if sizeClass == .regular, activeRoomId != nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { activeRoomId = nil; roomColumn = .sidebar } label: {
+                            Label("返回房间列表", systemImage: "chevron.backward")
+                        }
+                    }
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
         }
         .navigationSplitViewStyle(.balanced)

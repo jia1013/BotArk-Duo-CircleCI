@@ -109,21 +109,6 @@ struct StandaloneBotWebView: View {
 
     private var chromeHeader: some View {
         HStack(spacing: 10) {
-            Button {
-                if canGoBack {
-                    backTrigger = UUID()
-                } else {
-                    onBack()
-                }
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 34, height: 34)
-                    .background(ArkTheme.surface, in: Circle())
-                    .overlay(Circle().strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
-            }
-            .buttonStyle(.plain)
 
             if let bot {
                 DuoProfileButton(bot: bot, status: store.status(for: bot))
@@ -150,46 +135,25 @@ struct StandaloneBotWebView: View {
 
             Spacer(minLength: 4)
 
-            Button {
-                reloadToken = UUID()
-            } label: {
-                Image(systemName: isLoading ? "xmark" : "arrow.clockwise")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 32, height: 32)
-                    .background(ArkTheme.surface, in: Circle())
-                    .overlay(Circle().strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
+        }
+        .toolbar {
+            if canGoBack {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { backTrigger = UUID() } label: { Label("网页后退", systemImage: "arrow.backward") }
+                }
             }
-            .buttonStyle(.plain)
-
-            Menu {
-                if canGoBack {
-                    Button {
-                        onBack()
-                    } label: {
-                        Label(String(localized: "Back to Bot List"), systemImage: "square.grid.2x2")
-                    }
-                }
+            ToolbarItem(placement: .primaryAction) {
+                Button { reloadToken = UUID() } label: { Label("刷新网页", systemImage: "arrow.clockwise") }
+            }
+            ToolbarItem(placement: .secondaryAction) {
                 Button {
-                    if let url = URL(string: currentUrlString.isEmpty ? targetUrl.absoluteString : currentUrlString) {
-                        openURL(url)
-                    }
-                } label: {
-                    Label(String(localized: "Open in Safari"), systemImage: "safari")
-                }
-                Divider()
-                Button(role: .destructive) {
-                    confirmDelete = true
-                } label: {
+                    if let url = URL(string: currentUrlString.isEmpty ? targetUrl.absoluteString : currentUrlString) { openURL(url) }
+                } label: { Label("在 Safari 打开", systemImage: "safari") }
+            }
+            ToolbarItem(placement: .secondaryAction) {
+                Button(role: .destructive) { confirmDelete = true } label: {
                     Label(String(localized: "Remove Standalone Bot"), systemImage: "trash")
                 }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 32, height: 32)
-                    .background(ArkTheme.surface, in: Circle())
-                    .overlay(Circle().strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
             }
         }
         .padding(.horizontal, 14)

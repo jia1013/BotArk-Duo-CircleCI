@@ -22,6 +22,7 @@ struct ChatView: View {
     let onBack: () -> Void
 
     @Binding var draft: String
+    @State private var followsLatest = true
     @State private var selectedPickerItems: [PhotosPickerItem] = []
     @State private var pendingAttachments: [MobileOutboundAttachment] = []
     @State private var attachError: String?
@@ -101,19 +102,7 @@ struct ChatView: View {
         let canAttach = store.connectionState.isBridgeConnected
 
         return VStack(spacing: 0) {
-            // Custom minimal studio header
-            HStack(spacing: 10) {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 34, height: 34)
-                        .background(ArkTheme.surface, in: Circle())
-                        .overlay(Circle().strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(String(localized: "Back"))
-
+            HStack(spacing: 8) {
                 DuoProfileButton(bot: bot, status: store.status(for: bot))
 
                 VStack(alignment: .leading, spacing: 1) {
@@ -133,26 +122,9 @@ struct ChatView: View {
                 }
 
                 Spacer()
-
-                if bot.platformId.supportsQuickNewSession {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        store.startNewSession(for: bot)
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(canSend ? .primary : .tertiary)
-                            .frame(width: 34, height: 34)
-                            .background(ArkTheme.surface, in: Circle())
-                            .overlay(Circle().strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                    .accessibilityLabel(String(localized: "New Chat"))
-                }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.vertical, 3)
             .background(ArkTheme.canvas)
 
             // Floating editorial approval card(s)
@@ -213,7 +185,19 @@ struct ChatView: View {
                     .padding(.vertical, 10)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .onChange(of: messages.count) { _, _ in
+                .modifier(DuoScrollTracking(follow: $followsLatest))
+                .overlay(alignment: .bottomTrailing) {
+                    if !followsLatest {
+                        Button {
+                            followsLatest = true
+                            scrollToBottom(proxy: proxy, isTyping: isTyping)
+                        } label: {
+                            Image(systemName: "arrow.down").frame(width: 44, height: 44)
+                                .background(.regularMaterial, in: Circle())
+                        }.accessibilityLabel("回到最新消息").padding(12)
+                    }
+                }
+                .onChange(of: messages.last?.id) { _, _ in
                     scrollToBottom(proxy: proxy, isTyping: isTyping)
                 }
                 .onChange(of: messages.last?.text) { _, _ in
@@ -330,6 +314,7 @@ struct ChatView: View {
                         let attachmentsToSend = pendingAttachments
                         guard !textToSend.isEmpty || !attachmentsToSend.isEmpty else { return }
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        followsLatest = true
                         draft = ""
                         pendingAttachments = []
                         attachError = nil
@@ -348,17 +333,22 @@ struct ChatView: View {
                     .padding(4)
                 }
             }
-            .background(ArkTheme.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(ArkTheme.hairline, lineWidth: 0.9)
-            )
-            .shadow(color: ArkTheme.cardShadow, radius: 12, y: 4)
+            .modifier(DuoComposerSurface())
             .padding(.horizontal, 14)
             .padding(.top, 6)
             .padding(.bottom, 10)
         }
         .background(ArkTheme.canvas.ignoresSafeArea())
+        .toolbar {
+            if bot.platformId.supportsQuickNewSession {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { store.startNewSession(for: bot) } label: {
+                        Label(String(localized: "New Chat"), systemImage: "square.and.pencil")
+                    }.disabled(!canSend)
+                }
+            }
+            ToolbarItem(placement: .primaryAction) { DuoReadingMenu() }
+        }
     }
 
     private func loadPickedItems(_ items: [PhotosPickerItem]) async {
@@ -459,6 +449,7 @@ struct ChatView: View {
     }
 
     private func scrollToBottom(proxy: ScrollViewProxy, isTyping: Bool) {
+        guard followsLatest else { return }
         withAnimation(.easeOut(duration: 0.18)) {
             if isTyping {
                 proxy.scrollTo("typing-indicator", anchor: .bottom)
@@ -601,11 +592,7 @@ private struct MessageBubbleRow: View {
                         topTrailingRadius: 18,
                         style: .continuous
                     )
-                    markdownText(message.text)
-                        .font(ArkFont.regular(13.8))
-                        .lineSpacing(3.5)
-                        .foregroundStyle(message.isUser ? ArkTheme.onInk : .primary)
-                        .textSelection(.enabled)
+                    DuoReadableText(raw: message.text, outgoing: message.isUser)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 10)
                         .background(message.isUser ? ArkTheme.ink : ArkTheme.surface, in: bubbleShape)
@@ -630,14 +617,111 @@ private struct MessageBubbleRow: View {
         }
     }
 
-    private func markdownText(_ raw: String) -> Text {
-        if let attr = try? AttributedString(
-            markdown: raw,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            return Text(attr)
+}
+
+struct DuoReadingMenu: View {
+    @AppStorage("duo.textSize") private var size = 16
+    var body: some View {
+        Menu {
+            Picker("消息字号", selection: $size) {
+                ForEach([14, 16, 18, 20, 24], id: \.self) { number in
+                    Text("\(number) pt").tag(number)
+                }
+            }
+        } label: { Label("消息字号", systemImage: "textformat.size") }
+    }
+}
+
+struct DuoComposerSurface: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.regularMaterial, in: shape)
         }
-        return Text(raw)
+    }
+}
+
+struct DuoScrollTracking: ViewModifier {
+    @Binding var follow: Bool
+    @State private var scrolling = false
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase, context in
+                if phase == .interacting || phase == .decelerating {
+                    scrolling = true
+                    follow = false
+                } else if phase == .idle && scrolling {
+                    scrolling = false
+                    let g = context.geometry
+                    follow = g.visibleRect.maxY >= g.contentSize.height - 36
+                }
+            }
+            .onScrollGeometryChange(for: Bool.self) { g in
+                g.visibleRect.maxY >= g.contentSize.height - 36
+            } action: { _, atBottom in
+                if atBottom && !scrolling { follow = true }
+            }
+        } else {
+            content.simultaneousGesture(DragGesture(minimumDistance: 15).onEnded { drag in
+                if drag.translation.height > 15 { follow = false }
+            })
+        }
+    }
+}
+
+struct DuoReadableText: View {
+    let raw: String
+    let outgoing: Bool
+    @AppStorage("duo.textSize") private var size = 16
+    @State private var selecting = false
+
+    private var rendered: AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: raw, options: options)) ?? AttributedString(raw)
+    }
+
+    var body: some View {
+        Text(rendered)
+            .font(.system(size: CGFloat(size)))
+            .lineSpacing(CGFloat(size) * 0.32)
+            .foregroundStyle(outgoing ? ArkTheme.onInk : Color.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .contextMenu {
+                Button { selecting = true } label: { Label("选择部分文字", systemImage: "text.cursor") }
+                Button { UIPasteboard.general.string = String(rendered.characters) } label: {
+                    Label("复制正文", systemImage: "doc.on.doc")
+                }
+                Button { UIPasteboard.general.string = raw } label: { Label("复制 Markdown", systemImage: "curlybraces") }
+                ShareLink(item: raw) { Label("分享", systemImage: "square.and.arrow.up") }
+            }
+            .sheet(isPresented: $selecting) {
+                NavigationStack {
+                    DuoTextSelection(text: String(rendered.characters), size: CGFloat(size))
+                        .navigationTitle("选择文字").navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) { Button("完成") { selecting = false } }
+                        }
+                }
+            }
+    }
+}
+
+private struct DuoTextSelection: UIViewRepresentable {
+    let text: String
+    let size: CGFloat
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.textContainerInset = UIEdgeInsets(top: 18, left: 16, bottom: 28, right: 16)
+        view.font = .systemFont(ofSize: size)
+        view.textColor = .label
+        return view
+    }
+    func updateUIView(_ view: UITextView, context: Context) {
+        if view.text != text { view.text = text }
     }
 }
 

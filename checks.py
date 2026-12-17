@@ -51,3 +51,14 @@ class DuoChecks(unittest.TestCase):
     def test_glass(self):
         view=lambda n:(V/(n+".swift")).read_text()
         self.assertTrue('.glassEffect(' in view('PlatformBadgeView') and '#available(iOS 26.0' in view('PlatformBadgeView'))
+    def test_system_navigation(self):
+        self.assertNotIn('navigationBarBackButtonHidden',root)
+        self.assertTrue('placement: .cancellationAction' in root and 'columnVisibility:' in root)
+        for name in ['ChatView','RoomsView','StandaloneBotWebView']:
+            self.assertFalse('chevron.left' in (V/(name+'.swift')).read_text())
+    def test_reading(self):
+        chat=(V/'ChatView.swift').read_text()
+        self.assertTrue(all(x in chat for x in ['onScrollGeometryChange','ShareLink','UITextView','glassEffect','duo.textSize']))
+    def test_retry(self):
+        store=(V.parent/'Services/BotArkStore.swift').read_text()
+        self.assertTrue('reconnectInFlight' in store and 'scheduleReconnect()' in store.split('public func reconnectDesktop()')[1].split('public func unpairDesktop')[0])
