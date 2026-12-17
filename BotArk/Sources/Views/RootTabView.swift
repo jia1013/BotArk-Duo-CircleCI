@@ -1,0 +1,164 @@
+import SwiftUI
+import UIKit
+
+enum BotArkTab: Hashable, CaseIterable {
+    case chats
+    case rooms
+    case approvals
+    case sync
+
+    var label: String {
+        switch self {
+        case .chats: return String(localized: "Chats")
+        case .rooms: return String(localized: "Rooms")
+        case .approvals: return String(localized: "Approvals")
+        case .sync: return String(localized: "Sync")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .chats: return "bubble.left.and.bubble.right.fill"
+        case .rooms: return "person.3.fill"
+        case .approvals: return "checkmark.shield.fill"
+        case .sync: return "dot.radiowaves.left.and.right"
+        }
+    }
+}
+
+struct RootTabView: View {
+    @Bindable var store: BotArkStore
+    @State private var selectedTab: BotArkTab = .chats
+    @State private var activeChatBotId: String? = nil
+    @State private var activeRoomId: String? = nil
+    @State private var showQRScanner = false
+    @State private var showAddHermes = false
+    @State private var showAddPicker = false
+    @State private var pendingWebPlatform: PlatformId? = nil
+    @State private var chatColumn: NavigationSplitViewColumn = .sidebar
+    @State private var roomColumn: NavigationSplitViewColumn = .sidebar
+    @State private var chatDrafts: [String: String] = [:]
+    @State private var roomDrafts: [String: String] = [:]
+
+    private func handlePickPlatform(_ platform: PlatformId) {
+        if platform == .hermes {
+            showAddHermes = true
+        } else {
+            pendingWebPlatform = platform
+        }
+    }
+
+    var body: some View {
+        TabView(selection: $selectedTab) {
+            chats.tabItem { label(.chats) }.tag(BotArkTab.chats)
+            rooms.tabItem { label(.rooms) }.tag(BotArkTab.rooms)
+            ApprovalsView(store: store)
+                .tabItem { label(.approvals) }.badge(store.pendingApprovals.count)
+                .tag(BotArkTab.approvals)
+            SyncSettingsView(store: store, showQRScanner: $showQRScanner, showAddHermes: $showAddHermes)
+                .tabItem { label(.sync) }.tag(BotArkTab.sync)
+        }
+        .sheet(isPresented: $showQRScanner) {
+            QRScannerSheet(store: store)
+        }
+        .sheet(isPresented: $showAddHermes) {
+            AddStandaloneHermesSheet(store: store)
+        }
+        .sheet(isPresented: $showAddPicker) {
+            AddBotPickerSheet(
+                store: store,
+                onPickPlatform: handlePickPlatform,
+                onOpenScanner: { showQRScanner = true }
+            )
+        }
+        .sheet(item: $pendingWebPlatform) { platform in
+            AddStandaloneWebBotSheet(
+                store: store,
+                platform: platform,
+                onCreated: { created in
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                        selectedTab = .chats
+                        openBotDetail(created.id)
+                    }
+                },
+                onSwitchToQR: { showQRScanner = true }
+            )
+        }
+        #if DEBUG
+        .task {
+            switch ProcessInfo.processInfo.environment["BOTARK_TEST_TAB"] {
+            case "approvals": selectedTab = .approvals
+            case "sync": selectedTab = .sync
+            default: break
+            }
+            if let openBot = ProcessInfo.processInfo.environment["BOTARK_TEST_OPEN_BOT"], !openBot.isEmpty {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                if store.snapshot.bots.contains(where: { $0.id == openBot }) {
+                    openBotDetail(openBot)
+                }
+            }
+        }
+        #endif
+    }
+
+    private func label(_ tab: BotArkTab) -> some View {
+        Label(tab.label, systemImage: tab.icon)
+    }
+
+    private func openBotDetail(_ id: String) {
+        activeChatBotId = id
+        chatColumn = .detail
+    }
+
+    private func closeChat() {
+        activeChatBotId = nil
+        chatColumn = .sidebar
+    }
+
+    private var chats: some View {
+        NavigationSplitView(preferredCompactColumn: $chatColumn) {
+            BotListView(store: store, showQRScanner: $showQRScanner, showAddPicker: $showAddPicker,
+                        onPickPlatform: handlePickPlatform, onSelectBot: openBotDetail)
+                .navigationBarTitleDisplayMode(.inline)
+        } detail: {
+            Group {
+                if let id = activeChatBotId {
+                    if store.snapshot.bots.first(where: { $0.id == id })?.isStandaloneWeb == true {
+                        StandaloneBotWebView(store: store, botId: id, onBack: closeChat).id(id)
+                    } else {
+                        ChatView(store: store, botId: id, onBack: closeChat, draft: $chatDrafts[id, default: ""]).id(id)
+                    }
+                } else {
+                    ContentUnavailableView(BotArkTab.chats.label, systemImage: BotArkTab.chats.icon)
+                }
+            }
+            .navigationBarBackButtonHidden(true)
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .navigationSplitViewStyle(.balanced)
+    }
+
+    private var rooms: some View {
+        NavigationSplitView(preferredCompactColumn: $roomColumn) {
+            RoomsView(store: store, onOpenScanner: { showQRScanner = true }, onSelectRoom: { id in
+                activeRoomId = id
+                roomColumn = .detail
+            })
+            .navigationBarTitleDisplayMode(.inline)
+        } detail: {
+            Group {
+                if let id = activeRoomId {
+                    RoomChatView(store: store, roomId: id, onBack: {
+                        activeRoomId = nil
+                        roomColumn = .sidebar
+                    }, draft: $roomDrafts[id, default: ""]).id(id)
+                } else {
+                    ContentUnavailableView(BotArkTab.rooms.label, systemImage: BotArkTab.rooms.icon)
+                }
+            }
+            .navigationBarBackButtonHidden(true)
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .navigationSplitViewStyle(.balanced)
+    }
+}
