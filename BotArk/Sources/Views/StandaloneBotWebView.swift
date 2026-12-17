@@ -126,11 +126,11 @@ struct StandaloneBotWebView: View {
             .buttonStyle(.plain)
 
             if let bot {
-                PlatformIconView(platform: bot.platformId, size: 22)
+                DuoProfileButton(bot: bot, status: store.status(for: bot))
 
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 5) {
-                        Text(bot.name)
+                        DuoName(bot: bot)
                             .font(ArkFont.semibold(14.5))
                             .tracking(-0.2)
                             .lineLimit(1)

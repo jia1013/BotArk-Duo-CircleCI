@@ -35,10 +35,12 @@ struct RootTabView: View {
     @State private var showAddHermes = false
     @State private var showAddPicker = false
     @State private var pendingWebPlatform: PlatformId? = nil
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var secondID: String?
     @State private var chatColumn: NavigationSplitViewColumn = .sidebar
     @State private var roomColumn: NavigationSplitViewColumn = .sidebar
-    @State private var chatDrafts: [String: String] = [:]
-    @State private var roomDrafts: [String: String] = [:]
+    @Binding var chatDrafts: [String: String]
+    @Binding var roomDrafts: [String: String]
 
     private func handlePickPlatform(_ platform: PlatformId) {
         if platform == .hermes {
@@ -106,20 +108,40 @@ struct RootTabView: View {
     }
 
     private func openBotDetail(_ id: String) {
+        secondID = nil
         activeChatBotId = id
         chatColumn = .detail
     }
 
     private func closeChat() {
+        secondID = nil
         activeChatBotId = nil
         chatColumn = .sidebar
     }
 
     private var chats: some View {
         NavigationSplitView(preferredCompactColumn: $chatColumn) {
-            BotListView(store: store, showQRScanner: $showQRScanner, showAddPicker: $showAddPicker,
-                        onPickPlatform: handlePickPlatform, onSelectBot: openBotDetail)
-                .navigationBarTitleDisplayMode(.inline)
+            Group {
+                if sizeClass == .regular, let id = secondID, secondID != activeChatBotId,
+                   let other = store.snapshot.bots.first(where: { $0.id == id }) {
+                    VStack(spacing: 0) {
+                        Button { secondID = nil } label: {
+                            Label("返回会话列表", systemImage: "list.bullet").frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        if other.isStandaloneWeb {
+                            StandaloneBotWebView(store: store, botId: id, onBack: { secondID = nil }).id(id)
+                        } else {
+                            ChatView(store: store, botId: id, onBack: { secondID = nil }, draft: Binding<String>(
+                                get: { chatDrafts[id] ?? "" }, set: { chatDrafts[id] = $0 })).id(id)
+                        }
+                    }
+                } else {
+                    BotListView(store: store, showQRScanner: $showQRScanner, showAddPicker: $showAddPicker,
+                                onPickPlatform: handlePickPlatform, onSelectBot: openBotDetail,
+                                primaryID: activeChatBotId, onCompare: { secondID = $0 })
+                }
+            }
+            .navigationBarTitleDisplayMode(.inline)
         } detail: {
             Group {
                 if let id = activeChatBotId {

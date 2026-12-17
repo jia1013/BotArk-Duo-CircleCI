@@ -37,6 +37,7 @@ struct SyncSettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     obsidianBridgeHeroCard
+                    DuoLockToggle()
                     offlineBundleCard
                     directHermesCard
                     footerActions
@@ -66,7 +67,12 @@ struct SyncSettingsView: View {
             Text(pendingBundleName)
         }
         .confirmationDialog(String(localized: "Clear Local Sync Cache and Keys?"), isPresented: $showWipeConfirm, titleVisibility: .visible) {
-            Button(String(localized: "Clear All Data"), role: .destructive) { store.wipeAllLocalData() }
+            Button(String(localized: "Clear All Data"), role: .destructive) {
+                for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix("duo.profile.") {
+                    UserDefaults.standard.removeObject(forKey: key)
+                }
+                store.wipeAllLocalData()
+            }
             Button(String(localized: "Cancel"), role: .cancel) {}
         }
     }

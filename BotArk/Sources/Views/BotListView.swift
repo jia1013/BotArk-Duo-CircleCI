@@ -6,6 +6,16 @@ struct BotListView: View {
     @Binding var showAddPicker: Bool
     let onPickPlatform: (PlatformId) -> Void
     let onSelectBot: (String) -> Void
+    let primaryID: String?
+    let onCompare: (String) -> Void
+    @Environment(\.horizontalSizeClass) private var widthClass
+
+    @ViewBuilder private func duoActions(_ bot: SyncedBot) -> some View {
+        Button { onSelectBot(bot.id) } label: { Label("打开聊天", systemImage: "bubble.left") }
+        if widthClass == .regular, let first = primaryID, first != bot.id {
+            Button { onCompare(bot.id) } label: { Label("与当前聊天并排", systemImage: "rectangle.split.2x1") }
+        }
+    }
 
     @State private var selectedPlatform: PlatformId? = nil
     @State private var glowBreath = false
@@ -69,6 +79,7 @@ struct BotListView: View {
                     .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
 
                 Text("BotArk")
+                    .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
                     .font(ArkFont.bold(19))
                     .tracking(-0.4)
                     .foregroundStyle(.primary)
@@ -280,6 +291,7 @@ struct BotListView: View {
                                         pinnedBentoCard(bot)
                                     }
                                     .buttonStyle(.plain)
+                    .contextMenu { duoActions(bot) }
                                 }
                             }
                             .padding(.horizontal, 18)
@@ -406,7 +418,7 @@ struct BotListView: View {
                 Spacer(minLength: 2)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(bot.name)
+                    DuoName(bot: bot)
                         .font(ArkFont.semibold(13.5))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -445,6 +457,7 @@ struct BotListView: View {
                         editorialBotRow(bot)
                     }
                     .buttonStyle(.plain)
+                    .contextMenu { duoActions(bot) }
 
                     if idx < bots.count - 1 {
                         Divider()
@@ -473,7 +486,7 @@ struct BotListView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(bot.name)
+                    DuoName(bot: bot)
                         .font(ArkFont.semibold(14))
                         .foregroundStyle(.primary)
                         .lineLimit(1)

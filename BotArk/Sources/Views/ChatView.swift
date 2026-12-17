@@ -114,10 +114,10 @@ struct ChatView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(String(localized: "Back"))
 
-                PlatformIconView(platform: bot.platformId, size: 22)
+                DuoProfileButton(bot: bot, status: store.status(for: bot))
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(bot.name)
+                    DuoName(bot: bot)
                         .font(ArkFont.semibold(14.5))
                         .lineLimit(1)
                     HStack(spacing: 4) {
@@ -176,7 +176,7 @@ struct ChatView: View {
                         if messages.isEmpty {
                             VStack(spacing: 8) {
                                 BotAvatarView(bot: bot, status: store.status(for: bot), size: 52)
-                                Text(bot.name)
+                                DuoName(bot: bot)
                                     .font(ArkFont.semibold(15))
                                 PlatformBadgePill(platform: bot.platformId)
                             }

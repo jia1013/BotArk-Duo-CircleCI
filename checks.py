@@ -27,3 +27,27 @@ class DuoChecks(unittest.TestCase):
             with zipfile.ZipFile(f.name,'w') as z: z.writestr('empty','')
             result=subprocess.run([sys.executable,'verify.py',f.name,'com.example'],capture_output=True)
             self.assertIn(b'Invalid IPA',result.stderr)
+    def test_profile(self):
+        view=lambda n:(V/(n+".swift")).read_text()
+        self.assertTrue(all('DuoProfileButton(bot: bot' in view(n) for n in ['ChatView','StandaloneBotWebView']) and 'bot.activeAccountId' in view('PlatformBadgeView') and 'PhotosPicker(' in view('PlatformBadgeView') and 'DuoName(bot:' in view('BotListView'))
+    def test_touch_gate(self):
+        view=lambda n:(V/(n+".swift")).read_text()
+        self.assertTrue('LAContext()' in view('BotArkApp') and '.touchID' in view('BotArkApp') and 'DuoLockToggle()' in view('SyncSettingsView') and 'next == .background' in view('BotArkApp'))
+    def test_side_by_side(self):
+        view=lambda n:(V/(n+".swift")).read_text()
+        self.assertTrue('secondID' in root and 'secondID != activeChatBotId' in root and 'onCompare' in view('BotListView') and 'sizeClass == .regular' in root)
+    def test_draft_lifetime(self):
+        view=lambda n:(V/(n+".swift")).read_text()
+        self.assertTrue('@Binding var chatDrafts' in root and '@Binding var roomDrafts' in root and 'chatDrafts: $chatDrafts' in view('BotArkApp') and 'roomDrafts: $roomDrafts' in view('BotArkApp'))
+    def test_bridge_profile(self):
+        profile=(V/'PlatformBadgeView.swift').read_text()
+        self.assertTrue('platformId == .metaMuse && !isStandaloneWeb' in profile)
+        self.assertTrue('if !bot.usesBridgeAvatar, !custom.isEmpty' in profile)
+        self.assertTrue('if !bot.usesBridgeAvatar {' in profile)
+        self.assertTrue('let rawAvatar = bot.avatar' in profile)
+        app=(V/'BotArkApp.swift').read_text()
+        self.assertTrue('if !enabled || unlocked' in app and 'if !UserDefaults.standard.bool' not in app)
+
+    def test_glass(self):
+        view=lambda n:(V/(n+".swift")).read_text()
+        self.assertTrue('.glassEffect(' in view('PlatformBadgeView') and '#available(iOS 26.0' in view('PlatformBadgeView'))

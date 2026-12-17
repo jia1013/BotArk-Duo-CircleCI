@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import PhotosUI
+import ImageIO
 
 /// BotArk Signature Mobile Design System ("Warm Alabaster Studio + Deep Obsidian Ink + Prismatic Accent")
 enum ArkTheme {
@@ -151,6 +153,14 @@ struct BotAvatarView: View {
     let bot: SyncedBot
     let status: ConnectionStatus
     var size: CGFloat = 40
+    @AppStorage private var custom: Data
+
+    init(bot: SyncedBot, status: ConnectionStatus, size: CGFloat = 40) {
+        self.bot = bot
+        self.status = status
+        self.size = size
+        _custom = AppStorage(wrappedValue: Data(), duoKey(bot, "image"))
+    }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -175,7 +185,9 @@ struct BotAvatarView: View {
 
     @ViewBuilder
     private var avatarCore: some View {
-        if let rawAvatar = bot.avatar, let uiImage = Self.decodeBase64Image(rawAvatar) {
+        if !bot.usesBridgeAvatar, !custom.isEmpty, let image = UIImage(data: custom) {
+            Image(uiImage: image).resizable().scaledToFill()
+        } else if let rawAvatar = bot.avatar, let uiImage = Self.decodeBase64Image(rawAvatar) {
             Image(uiImage: uiImage)
                 .resizable()
                 .scaledToFill()
@@ -229,5 +241,124 @@ struct PlatformBadgePill: View {
             .padding(.vertical, 2.5)
             .background(platform.brandColor.opacity(0.10), in: Capsule())
             .foregroundStyle(platform.brandColor)
+    }
+}
+
+private extension SyncedBot {
+    var usesBridgeAvatar: Bool { platformId == .metaMuse && !isStandaloneWeb }
+}
+
+private func duoKey(_ bot: SyncedBot, _ field: String) -> String {
+    let parts = [bot.platformId.rawValue, bot.activeAccountId, bot.id]
+    return "duo.profile." + field + "." + parts.map { Data($0.utf8).base64EncodedString() }.joined(separator: ".")
+}
+
+struct DuoName: View {
+    let bot: SyncedBot
+    @AppStorage private var alias: String
+    init(bot: SyncedBot) {
+        self.bot = bot
+        _alias = AppStorage(wrappedValue: "", duoKey(bot, "name"))
+    }
+    var body: some View { Text(alias.isEmpty ? bot.name : alias) }
+}
+
+struct DuoProfileButton: View {
+    let bot: SyncedBot
+    let status: ConnectionStatus
+    @State private var editing = false
+    var body: some View {
+        Button { editing = true } label: {
+            BotAvatarView(bot: bot, status: status, size: 32)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).modifier(DuoGlass()).accessibilityLabel("编辑头像和备注名")
+        .sheet(isPresented: $editing) {
+            DuoProfileEditor(bot: bot, status: status).id(duoKey(bot, "image"))
+        }
+    }
+}
+
+private struct DuoProfileEditor: View {
+    let bot: SyncedBot
+    let status: ConnectionStatus
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage private var photo: Data
+    @AppStorage private var alias: String
+    @State private var item: PhotosPickerItem?
+    @State private var failed = false
+    @State private var loading = false
+    init(bot: SyncedBot, status: ConnectionStatus) {
+        self.bot = bot
+        self.status = status
+        _photo = AppStorage(wrappedValue: Data(), duoKey(bot, "image"))
+        _alias = AppStorage(wrappedValue: "", duoKey(bot, "name"))
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 16) {
+                        BotAvatarView(bot: bot, status: status, size: 76)
+                        VStack(alignment: .leading, spacing: 6) {
+                            DuoName(bot: bot).font(.headline)
+                            Text(!bot.usesBridgeAvatar && !photo.isEmpty ? "本机照片" : (bot.avatar.flatMap { BotAvatarView.decodeBase64Image($0) } != nil ? "同步头像" : "默认头像"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if !bot.usesBridgeAvatar {
+                        PhotosPicker(selection: $item, matching: .images) {
+                            Label("从相册更换头像", systemImage: "photo")
+                        }.disabled(loading)
+                        if loading { ProgressView() }
+                        if failed { Text("照片无法读取，请换一张再试。").foregroundStyle(.red) }
+                        if !photo.isEmpty {
+                            Button("恢复同步或默认头像", role: .destructive) { photo = Data() }.disabled(loading)
+                        }
+                    }
+                } footer: {
+                    Text(bot.usesBridgeAvatar ? "头像由电脑端 BotArk 同步。请在电脑的「Bot 形象造型」中导入 Muse 虚拟形象。" : "本机照片优先。未设置时使用电脑传来的头像，没有图片时显示表情或平台图标。")
+                }
+                Section {
+                    TextField(bot.name, text: $alias).onChange(of: alias) { _, text in
+                        if text.count > 32 { alias = String(text.prefix(32)) }
+                    }
+                    if !alias.isEmpty { Button("恢复原名") { alias = "" } }
+                } header: { Text("本机备注名") } footer: { Text("自动保存到本机，不会修改网页账号或机器人的人格。") }
+            }
+            .navigationTitle("头像与备注").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(loading) } }
+            .task(id: item) {
+                guard let picked = item else { return }
+                failed = false
+                loading = true
+                defer { loading = false; item = nil }
+                do {
+                    guard let bytes = try await picked.loadTransferable(type: Data.self),
+                          let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+                          let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                            kCGImageSourceCreateThumbnailFromImageAlways: true,
+                            kCGImageSourceCreateThumbnailWithTransform: true,
+                            kCGImageSourceThumbnailMaxPixelSize: 512
+                          ] as CFDictionary) else { failed = true; return }
+                    let side = min(thumbnail.width, thumbnail.height)
+                    let rect = CGRect(x: CGFloat((thumbnail.width-side)/2), y: CGFloat((thumbnail.height-side)/2), width: CGFloat(side), height: CGFloat(side))
+                    guard let square = thumbnail.cropping(to: rect),
+                          let data = UIImage(cgImage: square).jpegData(compressionQuality: 0.84) else { failed = true; return }
+                    try Task.checkCancellation()
+                    photo = data
+                } catch { failed = true }
+            }
+        }
+    }
+}
+
+private struct DuoGlass: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            content
+        }
     }
 }
