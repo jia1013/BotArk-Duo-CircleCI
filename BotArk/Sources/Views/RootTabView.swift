@@ -126,7 +126,7 @@ struct RootTabView: View {
                     if store.snapshot.bots.first(where: { $0.id == id })?.isStandaloneWeb == true {
                         StandaloneBotWebView(store: store, botId: id, onBack: closeChat).id(id)
                     } else {
-                        ChatView(store: store, botId: id, onBack: closeChat, draft: $chatDrafts[id, default: ""]).id(id)
+                        ChatView(store: store, botId: id, onBack: closeChat, draft: Binding<String>(get: { chatDrafts[id] ?? "" }, set: { chatDrafts[id] = $0 })).id(id)
                     }
                 } else {
                     ContentUnavailableView(BotArkTab.chats.label, systemImage: BotArkTab.chats.icon)
@@ -151,7 +151,7 @@ struct RootTabView: View {
                     RoomChatView(store: store, roomId: id, onBack: {
                         activeRoomId = nil
                         roomColumn = .sidebar
-                    }, draft: $roomDrafts[id, default: ""]).id(id)
+                    }, draft: Binding<String>(get: { roomDrafts[id] ?? "" }, set: { roomDrafts[id] = $0 })).id(id)
                 } else {
                     ContentUnavailableView(BotArkTab.rooms.label, systemImage: BotArkTab.rooms.icon)
                 }

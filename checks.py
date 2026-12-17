@@ -10,7 +10,10 @@ class DuoChecks(unittest.TestCase):
     def test_draft_isolation(self):
         for section,file in [('chat','ChatView'),('room','RoomsView')]:
             self.assertTrue('@Binding var draft: String' in (V/(file+'.swift')).read_text())
-            self.assertTrue('$'+section+'Drafts[id, default: ""]' in root)
+            name = section + 'Drafts'
+            self.assertFalse('$' + name + '[id, default:' in root, name)
+            self.assertTrue(f'get: {{ {name}[id] ?? "" }}' in root, name)
+            self.assertTrue(f'set: {{ {name}[id] = $0 }}' in root, name)
 
     def test_build(self):
         self.assertTrue(Path('.circleci/config.yml').is_file())
