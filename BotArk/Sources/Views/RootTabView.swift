@@ -121,6 +121,10 @@ struct RootTabView: View {
         chatColumn = .sidebar
     }
 
+    private var hideListBar: Bool {
+        sizeClass == .regular && columns == .detailOnly && activeChatBotId != nil
+    }
+
     private var chats: some View {
         NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $chatColumn) {
             Group {
@@ -140,6 +144,8 @@ struct RootTabView: View {
                                 primaryID: activeChatBotId, onCompare: { secondID = $0 })
                 }
             }
+            .toolbar(removing: hideListBar ? .sidebarToggle : nil)
+            .toolbar(hideListBar ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
                 if sizeClass == .regular, secondID != nil {
                     ToolbarItem(placement: .cancellationAction) {

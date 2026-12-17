@@ -68,3 +68,10 @@ class DuoChecks(unittest.TestCase):
         self.assertTrue('if !hideDuplicateHeader { chromeHeader }' in page)
         self.assertTrue('bot?.platformId == .metaMuse' in page and 'host == "muse.ai"' in page)
         self.assertTrue(page.index('.toolbar {') < page.index('private var chromeHeader'))
+    def test_immersive_sidebar(self):
+        sidebar, detail = root.split('private var chats: some View')[1].split('private var rooms: some View')[0].split('} detail: {')
+        self.assertIn('.toolbar(removing: hideListBar ? .sidebarToggle : nil)', sidebar)
+        self.assertIn('.toolbar(hideListBar ? .hidden : .automatic, for: .navigationBar)', sidebar)
+        self.assertNotIn('.hidden, for: .navigationBar', detail)
+        self.assertIn('显示列表', detail)
+        self.assertIn('columns == .detailOnly ? .all : .detailOnly', detail)
