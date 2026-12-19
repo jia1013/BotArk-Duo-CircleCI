@@ -44,6 +44,7 @@ struct RootTabView: View {
     @Binding var roomDrafts: [String: String]
 
     private func handlePickPlatform(_ platform: PlatformId) {
+        if platform == .orca { return }
         if platform == .hermes {
             showAddHermes = true
         } else {

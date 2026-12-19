@@ -129,13 +129,29 @@ struct SyncSettingsView: View {
                             .background(Color.white.opacity(0.09), in: Capsule())
                     }
 
-                    if !store.bridgeTrace.isEmpty {
-                        Text(verbatim: store.bridgeTrace.joined(separator: "\n"))
-                            .font(ArkFont.mono(11))
-                            .foregroundStyle(Color.white.opacity(0.85))
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if store.connectionState.isBridgeConnected {
+                        HStack {
+                            if DesktopBridgeClient.isOverlay(desktop.activeHost) {
+                                Label("Tailscale", systemImage: "network")
+                            } else {
+                                Label("局域网", systemImage: "wifi")
+                            }
+                            Spacer()
+                            if let ms = store.probeMillis { Text(verbatim: "Ping · \(ms) ms").monospacedDigit() }
+                        }
+                        .font(.subheadline)
                     }
+                    if !store.bridgeTrace.isEmpty {
+                        DisclosureGroup("连接诊断") {
+                            Text(verbatim: store.bridgeTrace.joined(separator: "\n"))
+                                .font(ArkFont.mono(11))
+                                .foregroundStyle(Color.white.opacity(0.85))
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+
                     HStack(spacing: 8) {
                         Button {
                             Task { await store.reconnectDesktop() }

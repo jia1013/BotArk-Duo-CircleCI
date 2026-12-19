@@ -3,6 +3,21 @@ import plistlib,unittest
 V=Path('BotArk/Sources/Views')
 root=(V/'RootTabView.swift').read_text()
 class DuoChecks(unittest.TestCase):
+    def test_route_wiring(self):
+        store=(V.parent/'Services/BotArkStore.swift').read_text()
+        for key in ['NWPathMonitor()', 'pathUpdateHandler', 'probeMillis', 'socketEpoch == epoch']:
+            self.assertIn(key,store)
+        self.assertNotIn('if reconnectAttempt < 4',store)
+        self.assertIn('DisclosureGroup', (V/'SyncSettingsView.swift').read_text())
+    def test_room_sync_wiring(self):
+        bridge=(V.parent/'Services/DesktopBridgeClient.swift').read_text()
+        for endpoint in ['pair?caps=', 'snapshot?caps=', '&caps=', 'api/mobile/v1/rooms','orca-platform-v1,room-create-v1']:
+            self.assertIn(endpoint,bridge)
+        self.assertIn('CreateRoomSheet(store:',(V/'RoomsView.swift').read_text())
+        self.assertTrue((V.parent.parent/'Resources/Assets.xcassets/PlatformOrca.imageset/PlatformOrca.svg').is_file())
+    def test_duo_ats(self):
+        ats=plistlib.loads(Path('BotArk/Resources/Info.plist').read_bytes())['NSAppTransportSecurity']
+        self.assertTrue(ats['NSExceptionDomains']['100.85.162.47']['NSExceptionAllowsInsecureHTTPLoads'])
     def test_native_navigation(self):
         self.assertTrue(root.count('NavigationSplitView(')==2 and 'TabView(selection:' in root)
         self.assertNotIn('UIScreen.main',root)

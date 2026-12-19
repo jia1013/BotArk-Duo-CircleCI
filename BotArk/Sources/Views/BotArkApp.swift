@@ -18,11 +18,8 @@ struct BotArkApp: App {
                 }
                 #endif
                 .onChange(of: scenePhase) { _, newPhase in
-                    if newPhase == .active, store.pairedDesktop != nil, !store.connectionState.isBridgeConnected {
-                        Task {
-                            await store.reconnectDesktop()
-                        }
-                    }
+                    if newPhase == .background { store.setBridgeBackground(true) }
+                    if newPhase == .active { store.setBridgeBackground(false) }
                 }
         }
     }

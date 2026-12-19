@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import UserNotifications
+import Network
 
 public enum BridgeConnectionState: Equatable {
     case unpaired
@@ -45,6 +46,7 @@ public final class BotArkStore {
         }
     }
     public var typingByBotId: [String: Bool] = [:]
+    public var desktopCapabilities: Set<String> = []
     public var lastError: String?
     public var pairingBusy = false
 
@@ -62,10 +64,50 @@ public final class BotArkStore {
         return dir.appendingPathComponent("workspace-cache.json")
     }
 
+    public private(set) var probeMillis: Int?
+    @ObservationIgnored private let routeMonitor = NWPathMonitor()
+    @ObservationIgnored private var routeTask: Task<Void, Never>?
+    @ObservationIgnored private var lastRoute: String?
+    @ObservationIgnored private var needsRouteRefresh = false
+    @ObservationIgnored private var backgrounded = false
+
+    public func setBridgeBackground(_ value: Bool) {
+        backgrounded = value
+        if value { routeTask?.cancel(); reconnectTask?.cancel() }
+        else if needsRouteRefresh || !connectionState.isBridgeConnected { queueRouteRefresh() }
+    }
+
+    private func queueRouteRefresh() {
+        routeTask?.cancel()
+        guard let id = pairedDesktop?.deviceId else { return }
+        needsRouteRefresh = true
+        guard !backgrounded else { return }
+        routeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 850_000_000)
+            guard !Task.isCancelled, let self, !self.backgrounded, self.pairedDesktop?.deviceId == id else { return }
+            if self.reconnectInFlight || self.pairingBusy { self.queueRouteRefresh(); return }
+            self.routeTask = nil
+            self.needsRouteRefresh = false
+            await self.reconnectDesktop()
+        }
+    }
+
     public init() {
         self.pairedDesktop = KeychainStore.loadPairedDesktop()
         self.directHermesCredentials = KeychainStore.loadDirectHermesCredentials()
         loadCacheFromDisk()
+        routeMonitor.pathUpdateHandler = { [weak self] path in
+            let route = path.status != .satisfied ? "down" : (path.usesInterfaceType(.wifi) ? "wifi" : (path.usesInterfaceType(.cellular) ? "cell" : "other"))
+            Task { @MainActor [weak self] in
+                guard let self, self.lastRoute != route else { return }
+                let previous = self.lastRoute
+                self.lastRoute = route
+                guard previous != nil, route != "down", self.pairedDesktop != nil else { return }
+                self.trace("Network " + route)
+                self.queueRouteRefresh()
+            }
+        }
+        routeMonitor.start(queue: DispatchQueue(label: "duo.network"))
         if let desktop = pairedDesktop {
             connectionState = .offline(hostName: desktop.hostName)
             Task { await reconnectDesktop() }
@@ -140,7 +182,9 @@ public final class BotArkStore {
 
         do {
             let (info, initialSnapshot, directCreds) = try await bridge.pair(payload: payload)
+            probeMillis = await bridge.probeMillis
             self.pairedDesktop = info
+            self.desktopCapabilities = Set(info.serverCapabilities ?? [])
             KeychainStore.savePairedDesktop(info)
             if !directCreds.isEmpty {
                 mergeDirectHermesCredentials(directCreds)
@@ -164,7 +208,7 @@ public final class BotArkStore {
             connectionState = .unpaired
             return
         }
-        connectionState = .connecting
+        if !connectionState.isBridgeConnected { connectionState = .connecting }
         lastError = nil
 
         var hostsToTry = [desktop.activeHost]
@@ -172,26 +216,34 @@ public final class BotArkStore {
             hostsToTry.append(h)
         }
 
-        if let best = await bridge.probeBestHost(hosts: hostsToTry, port: desktop.port) {
+        let overlay = hostsToTry.filter { DesktopBridgeClient.isOverlay($0) }
+        if lastRoute == "cell", !overlay.isEmpty { hostsToTry = overlay }
+        if let best = await bridge.probeBestHost(hosts: hostsToTry, port: desktop.port, expectedName: desktop.hostName) {
+            let measured = await bridge.probeMillis
             guard pairedDesktop == desktop else { return }
+            let original = desktop
             desktop.activeHost = best
-            self.pairedDesktop = desktop
-            KeychainStore.savePairedDesktop(desktop)
             do {
-                let fresh = try await bridge.fetchSnapshot(desktop: desktop)
-                guard pairedDesktop == desktop else { return }
+                let (fresh, capabilities) = try await bridge.fetchSnapshotState(desktop: desktop)
+                guard pairedDesktop == original else { return }
+                probeMillis = measured
+                desktop.serverCapabilities = capabilities
+                self.pairedDesktop = desktop
+                KeychainStore.savePairedDesktop(desktop)
+                desktopCapabilities = Set(capabilities)
                 applySnapshot(fresh)
                 connectionState = .connected(hostName: desktop.hostName, activeHost: best)
                 openLiveSocket(for: desktop)
                 return
             } catch DesktopBridgeError.unauthorized {
-                guard pairedDesktop == desktop else { return }
+                guard pairedDesktop == original else { return }
                 reconnectTask?.cancel()
                 lastError = DesktopBridgeError.unauthorized.localizedDescription
                 connectionState = .offline(hostName: desktop.hostName)
                 return
             } catch {
-                guard pairedDesktop == desktop else { return }
+                guard pairedDesktop == original else { return }
+                desktop = original
                 lastError = error.localizedDescription
                 trace("HTTP snapshot \((error as NSError).code)")
             }
@@ -201,16 +253,20 @@ public final class BotArkStore {
         }
         guard pairedDesktop == desktop else { return }
         connectionState = .offline(hostName: desktop.hostName)
-        if reconnectAttempt < 4 { scheduleReconnect() }
+        scheduleReconnect()
     }
 
     public func unpairDesktop() {
+        routeTask?.cancel()
+        needsRouteRefresh = false
+        probeMillis = nil
         reconnectTask?.cancel()
         reconnectTask = nil
         socketEpoch = UUID()
         Task { await bridge.disconnectWebSocket() }
         KeychainStore.clearPairedDesktop()
         pairedDesktop = nil
+        desktopCapabilities = []
         connectionState = .unpaired
     }
 
@@ -220,6 +276,7 @@ public final class BotArkStore {
         directHermesCredentials = []
         snapshot = .empty
         typingByBotId = [:]
+        desktopCapabilities = []
         try? FileManager.default.removeItem(at: Self.cacheUrl)
     }
 
@@ -504,6 +561,111 @@ public final class BotArkStore {
         connectionState.isBridgeConnected
     }
 
+    public var canCreateRooms: Bool {
+        connectionState.isBridgeConnected &&
+        desktopCapabilities.contains(DesktopBridgeClient.roomCreateCapability)
+    }
+
+    /// Synced desktop bots eligible for new collaboration rooms: excludes Orca
+    /// (1-1 only on desktop), phone-local standalone bots, and offline bots.
+    public var eligibleRoomBots: [SyncedBot] {
+        snapshot.bots.filter { bot in
+            bot.platformId.supportsCollabRooms &&
+            !bot.isStandaloneWeb &&
+            !bot.id.hasPrefix("bot_ios_") &&
+            directCredential(for: bot) == nil &&
+            status(for: bot).isLive
+        }
+    }
+
+    public static func validateRoomCreation(
+        title: String,
+        goal: String,
+        memberIds: [String],
+        turnLimit: Int
+    ) -> String? {
+        var seen = Set<String>()
+        for id in memberIds {
+            let clean = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if clean.isEmpty || !seen.insert(clean).inserted {
+                return String(localized: "Each member can only be selected once.")
+            }
+        }
+        if memberIds.count < CreateRoomRequest.minMembers || memberIds.count > CreateRoomRequest.maxMembers {
+            return String.localizedStringWithFormat(
+                String(localized: "Choose %lld–%lld members"),
+                CreateRoomRequest.minMembers,
+                CreateRoomRequest.maxMembers
+            )
+        }
+        if title.trimmingCharacters(in: .whitespacesAndNewlines).count > CreateRoomRequest.titleMaxChars {
+            return String.localizedStringWithFormat(
+                String(localized: "Room name must be at most %lld characters."),
+                CreateRoomRequest.titleMaxChars
+            )
+        }
+        if goal.trimmingCharacters(in: .whitespacesAndNewlines).count > CreateRoomRequest.goalMaxChars {
+            return String.localizedStringWithFormat(
+                String(localized: "Goal must be at most %lld characters."),
+                CreateRoomRequest.goalMaxChars
+            )
+        }
+        if turnLimit < CreateRoomRequest.minTurnLimit || turnLimit > CreateRoomRequest.maxTurnLimit {
+            return String.localizedStringWithFormat(
+                String(localized: "Turn limit must be between %lld and %lld."),
+                CreateRoomRequest.minTurnLimit,
+                CreateRoomRequest.maxTurnLimit
+            )
+        }
+        return nil
+    }
+
+    @discardableResult
+    public func createRoom(
+        title: String,
+        goal: String,
+        memberIds: [String],
+        mode: RoomReplyMode,
+        turnLimit: Int,
+        clientRequestId: String = RoomCreateRequestTracker.makeClientRequestId()
+    ) async throws -> String {
+        if let validationError = Self.validateRoomCreation(
+            title: title,
+            goal: goal,
+            memberIds: memberIds,
+            turnLimit: turnLimit
+        ) {
+            throw DesktopBridgeError.serverError(validationError)
+        }
+        guard canCreateRooms, let desktop = pairedDesktop else {
+            throw DesktopBridgeError.serverError(
+                String(localized: "This desktop does not support creating rooms yet. Update BotArk Desktop and reconnect.")
+            )
+        }
+        let request = CreateRoomRequest(
+            title: title,
+            goal: goal,
+            memberIds: memberIds,
+            mode: mode,
+            turnLimit: turnLimit,
+            clientRequestId: clientRequestId
+        )
+        let response = try await bridge.createRoom(desktop: desktop, request: request)
+        guard let roomId = response.roomId else {
+            throw DesktopBridgeError.invalidResponse(String(localized: "Missing room ID"))
+        }
+        if let room = response.room {
+            var rooms = snapshot.rooms ?? []
+            if let idx = rooms.firstIndex(where: { $0.id == room.id }) {
+                rooms[idx] = room
+            } else {
+                rooms.insert(room, at: 0)
+            }
+            snapshot.rooms = rooms
+        }
+        return roomId
+    }
+
     public func sendRoomMessage(roomId: String, text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -640,6 +802,7 @@ public final class BotArkStore {
     }
 
     private func scheduleReconnect() {
+        guard !backgrounded else { return }
         reconnectTask?.cancel()
         reconnectAttempt = min(reconnectAttempt + 1, 4)
         let delaySec = min(24, 3 * (1 << max(0, reconnectAttempt - 1)))
@@ -653,6 +816,9 @@ public final class BotArkStore {
     private func handleWsEnvelope(_ env: MobileWsEnvelope) {
         switch env.type {
         case "snapshot":
+            if let capabilities = env.capabilities {
+                desktopCapabilities = Set(capabilities)
+            }
             if let snap = env.snapshot {
                 applySnapshot(snap)
             }
