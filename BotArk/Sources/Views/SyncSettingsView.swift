@@ -1,6 +1,36 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct DuoHermesRemoval: View {
+    let store: BotArkStore
+    let credential: DirectHermesCredential
+    @State private var confirm = false
+    @State private var failed = false
+    @State private var target: String?
+    var body: some View {
+        Button(role: .destructive) {
+            target = store.phoneHermes(for: credential)?.id
+            confirm = true
+        } label: {
+            Image(systemName: "trash").frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("移除 " + (credential.botName ?? credential.displayName ?? "Hermes"))
+        .alert(target == nil ? "移除本机直连凭据？" : "删除手机上的 Hermes？", isPresented: $confirm) {
+            Button("取消", role: .cancel) {}
+            Button(target == nil ? "仅移除凭据" : "删除本机机器人", role: .destructive) {
+                failed = !store.removePhoneHermes(credential, deleting: target)
+            }
+        } message: {
+            let name = credential.botName ?? credential.displayName ?? "Hermes"
+            Text(name + "\n" + (target == nil ? "只移除本机保存的密钥。保留电脑机器人和聊天记录，不撤销服务器密钥。" : "将停止生成并移除本机密钥、聊天、草稿、头像和备注。不可撤销。不会删除服务器数据或影响电脑。"))
+        }
+        .alert("未能确认移除", isPresented: $failed) { Button("好") {} } message: {
+            Text("请重新打开应用，检查本机钥匙串和账号状态。")
+        }
+    }
+}
+
 struct SyncSettingsView: View {
     @Bindable var store: BotArkStore
     @Binding var showQRScanner: Bool
@@ -287,26 +317,33 @@ struct SyncSettingsView: View {
     private var directHermesCard: some View {
         VStack(alignment: .leading, spacing: 7) {
             sectionLabel(String(localized: "Standalone Hermes"))
+            Text("手机添加的 Hermes 仅在本机直连，不会将密钥上传到电脑。")
+                .font(.caption).foregroundStyle(.secondary)
 
             VStack(spacing: 0) {
                 ForEach(store.directHermesCredentials) { cred in
                     HStack(spacing: 10) {
-                        PlatformIconView(platform: .hermes, size: 24)
+                        if let bot = store.phoneHermes(for: cred) {
+                            BotAvatarView(bot: bot, status: store.status(for: bot), size: 32, showsDot: false)
+                        } else {
+                            PlatformIconView(platform: .hermes, size: 24)
+                        }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(cred.botName ?? cred.displayName ?? "Hermes")
                                 .font(ArkFont.semibold(13.5))
-                            Text(cred.baseUrl)
+                            Text(URL(string: cred.baseUrl)?.host ?? "Hermes")
                                 .font(ArkFont.mono(10.5))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                         Spacer()
-                        Text("Keychain")
+                        Text(store.phoneHermes(for: cred) != nil ? "本机" : "直连凭据")
                             .font(ArkFont.mono(10))
                             .foregroundStyle(ArkTheme.emerald)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
                             .background(ArkTheme.emerald.opacity(0.11), in: Capsule())
+                        DuoHermesRemoval(store: store, credential: cred)
                     }
                     .padding(.horizontal, 13)
                     .padding(.vertical, 11)

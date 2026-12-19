@@ -131,6 +131,7 @@ public final class BotArkStore {
     }
 
     public func status(for bot: SyncedBot) -> ConnectionStatus {
+        if bot.isPhoneHermes { return directCredential(for: bot) == nil ? .offline : .online }
         if bot.isStandaloneWeb { return .online }
         if let acc = snapshot.accounts[bot.activeAccountId] {
             if !connectionState.isBridgeConnected && bot.platformId == .hermes && directCredential(for: bot) != nil {
@@ -151,12 +152,14 @@ public final class BotArkStore {
     }
 
     public func canSend(to bot: SyncedBot) -> Bool {
+        if bot.isPhoneHermes { return directCredential(for: bot) != nil }
         if bot.isStandaloneWeb { return true }
         if connectionState.isBridgeConnected { return true }
         return directCredential(for: bot) != nil
     }
 
     public func transportSummary(for bot: SyncedBot) -> String {
+        if bot.isPhoneHermes { return directCredential(for: bot) == nil ? "本机凭据不可用" : "Hermes · 手机直连" }
         if bot.isStandaloneWeb {
             return String(localized: "Direct Connection from This Device")
         }
@@ -393,6 +396,36 @@ public final class BotArkStore {
         return bot
     }
 
+    func phoneHermes(for credential: DirectHermesCredential) -> SyncedBot? {
+        snapshot.bots.first { $0.isPhoneHermes && $0.id == credential.botId && $0.activeAccountId == credential.accountId }
+    }
+
+    func removePhoneHermes(_ credential: DirectHermesCredential, deleting expectedID: String?) -> Bool {
+        guard directHermesCredentials.contains(credential) else { return false }
+        let local = phoneHermes(for: credential)
+        guard local?.id == expectedID else { return false }
+        let remaining = directHermesCredentials.filter { $0.accountId != credential.accountId }
+        guard remaining.count + 1 == directHermesCredentials.count,
+              KeychainStore.replaceDirectCredentials(expected: directHermesCredentials, remaining: remaining) else { return false }
+        directHermesCredentials = remaining
+        for bot in snapshot.bots where bot.platformId == .hermes && bot.activeAccountId == credential.accountId {
+            if let task = activeDirectTasks.removeValue(forKey: bot.id) {
+                task.cancel()
+                typingByBotId.removeValue(forKey: bot.id)
+            }
+        }
+        guard let bot = local, bot.isPhoneHermes else { return true }
+        snapshot.bots.removeAll { $0.id == bot.id }
+        snapshot.messages.removeValue(forKey: bot.id)
+        if !snapshot.bots.contains(where: { $0.activeAccountId == bot.activeAccountId }) {
+            snapshot.accounts.removeValue(forKey: bot.activeAccountId)
+            snapshot.approvals.removeValue(forKey: bot.activeAccountId)
+        }
+        for field in ["image", "name"] { UserDefaults.standard.removeObject(forKey: duoKey(bot, field)) }
+        saveCacheToDisk()
+        return true
+    }
+
     public func removeStandaloneBot(botId: String) {
         guard let removed = snapshot.bots.first(where: { $0.id == botId }) else { return }
         snapshot.bots.removeAll { $0.id == botId }
@@ -438,7 +471,7 @@ public final class BotArkStore {
             delivery: "sending",
             media: optimisticMedia
         )
-        if let desktop = pairedDesktop, connectionState.isBridgeConnected {
+        if !bot.isPhoneHermes, let desktop = pairedDesktop, connectionState.isBridgeConnected {
             userMsg.isLocalRelayMessage = true
             appendOrUpdateMessage(botId: bot.id, message: userMsg)
             do {
@@ -463,7 +496,7 @@ public final class BotArkStore {
         }
         appendOrUpdateMessage(botId: bot.id, message: userMsg)
 
-        if !attachments.isEmpty && trimmed.isEmpty {
+        if !attachments.isEmpty {
             markMessageDelivery(botId: bot.id, messageId: clientMsgId, delivery: "failed", error: String(localized: "A desktop connection is required to send photos or videos."))
             return
         }
@@ -482,7 +515,7 @@ public final class BotArkStore {
                         text: trimmed,
                         onDelta: { [weak self] msgId, partialText, tools, sid in
                             Task { @MainActor in
-                                guard let self else { return }
+                                guard let self, self.directCredential(for: bot) == cred else { return }
                                 if let sid, let idx = self.snapshot.bots.firstIndex(where: { $0.id == bot.id }) {
                                     self.snapshot.bots[idx].activeSessionId = sid
                                 }
@@ -502,6 +535,7 @@ public final class BotArkStore {
                         },
                         onApproval: { [weak self] approvals in
                             Task { @MainActor in
+                                guard self?.directCredential(for: bot) == cred else { return }
                                 self?.snapshot.approvals[bot.activeAccountId] = approvals
                                 if let first = approvals.first {
                                     self?.postLocalNotification(title: String.localizedStringWithFormat(String(localized: "%@ Needs Approval"), bot.name), body: first.title)
@@ -509,6 +543,7 @@ public final class BotArkStore {
                             }
                         }
                     )
+                    guard !Task.isCancelled, self.directCredential(for: bot) == cred else { return }
                     if let sid = result.sessionId, let idx = self.snapshot.bots.firstIndex(where: { $0.id == bot.id }) {
                         self.snapshot.bots[idx].activeSessionId = sid
                     }
@@ -527,6 +562,7 @@ public final class BotArkStore {
                     self.typingByBotId[bot.id] = false
                     self.saveCacheToDisk()
                 } catch {
+                    guard !Task.isCancelled, self.directCredential(for: bot) == cred else { return }
                     self.typingByBotId[bot.id] = false
                     self.markMessageDelivery(botId: bot.id, messageId: clientMsgId, delivery: "failed", error: error.localizedDescription)
                     self.lastError = error.localizedDescription
@@ -542,13 +578,13 @@ public final class BotArkStore {
         typingByBotId[bot.id] = false
         activeDirectTasks[bot.id]?.cancel()
         activeDirectTasks.removeValue(forKey: bot.id)
-        if let desktop = pairedDesktop, connectionState.isBridgeConnected {
+        if !bot.isPhoneHermes, let desktop = pairedDesktop, connectionState.isBridgeConnected {
             Task { await bridge.stopGeneration(desktop: desktop, botId: bot.id) }
         }
     }
 
     public func startNewSession(for bot: SyncedBot) {
-        if let desktop = pairedDesktop, connectionState.isBridgeConnected {
+        if !bot.isPhoneHermes, let desktop = pairedDesktop, connectionState.isBridgeConnected {
             Task { await bridge.startNewSession(desktop: desktop, botId: bot.id) }
         } else if let idx = snapshot.bots.firstIndex(where: { $0.id == bot.id }) {
             snapshot.bots[idx].activeSessionId = nil
@@ -748,7 +784,7 @@ public final class BotArkStore {
             list.removeAll { $0.id == item.approval.id }
             snapshot.approvals[item.accountId] = list
         }
-        if let desktop = pairedDesktop, connectionState.isBridgeConnected {
+        if !item.accountId.hasPrefix("acc_ios_hermes_"), let desktop = pairedDesktop, connectionState.isBridgeConnected {
             do {
                 try await bridge.decideApproval(
                     desktop: desktop,

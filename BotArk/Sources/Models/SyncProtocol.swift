@@ -181,6 +181,10 @@ public struct SyncedBot: Codable, Identifiable, Equatable, Sendable {
     public var standaloneUrl: String?
     public var lastActivityAt: Double
 
+    public var isPhoneHermes: Bool {
+        platformId == .hermes && id.hasPrefix("bot_ios_hermes_") && activeAccountId.hasPrefix("acc_ios_hermes_")
+    }
+
     public var isStandaloneWeb: Bool {
         guard let url = standaloneUrl?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
         return !url.isEmpty

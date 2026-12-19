@@ -10,8 +10,19 @@ struct BotListView: View {
     let onCompare: (String) -> Void
     @Environment(\.horizontalSizeClass) private var widthClass
 
+    @State private var removal: DirectHermesCredential?
+    @State private var confirmRemoval = false
+    @State private var removalFailed = false
+    @State private var editBot: SyncedBot?
     @ViewBuilder private func duoActions(_ bot: SyncedBot) -> some View {
         Button { onSelectBot(bot.id) } label: { Label("打开聊天", systemImage: "bubble.left") }
+        Button { editBot = bot } label: { Label("头像与备注", systemImage: "person.crop.square") }
+        if bot.isPhoneHermes, let cred = store.directCredential(for: bot), store.phoneHermes(for: cred)?.id == bot.id {
+            Button(role: .destructive) {
+                removal = cred
+                confirmRemoval = true
+            } label: { Label("删除本机 Hermes", systemImage: "trash") }
+        }
         if widthClass == .regular, let first = primaryID, first != bot.id {
             Button { onCompare(bot.id) } label: { Label("与当前聊天并排", systemImage: "rectangle.split.2x1") }
         }
@@ -63,6 +74,19 @@ struct BotListView: View {
                     workspaceFeed
                 }
             }
+        }
+        .alert("删除本机 Hermes？", isPresented: $confirmRemoval, presenting: removal) { cred in
+            Button("取消", role: .cancel) { removal = nil }
+            Button("删除", role: .destructive) {
+                removalFailed = !store.removePhoneHermes(cred, deleting: cred.botId)
+                removal = nil
+            }
+        } message: { cred in
+            Text((cred.botName ?? "Hermes") + " · " + (URL(string: cred.baseUrl)?.host ?? "") + "\n移除手机上的密钥、聊天、草稿、头像和备注，不影响电脑和服务器。不可撤销。")
+        }
+        .alert("未能确认移除，请重新打开应用检查账号", isPresented: $removalFailed) { Button("好") {} }
+        .sheet(item: $editBot) { bot in
+            DuoProfileEditor(bot: bot, status: store.status(for: bot))
         }
     }
 

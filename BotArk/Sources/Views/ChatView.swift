@@ -99,7 +99,7 @@ struct ChatView: View {
     private func studioCanvas(for bot: SyncedBot) -> some View {
         let isTyping = store.typingByBotId[bot.id] == true
         let canSend = store.canSend(to: bot)
-        let canAttach = store.connectionState.isBridgeConnected
+        let canAttach = !bot.isPhoneHermes && store.connectionState.isBridgeConnected
 
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -439,6 +439,7 @@ struct ChatView: View {
     }
 
     private func shortTransportLabel(for bot: SyncedBot) -> String {
+        if bot.isPhoneHermes { return store.transportSummary(for: bot) }
         if case .connected(let host, _) = store.connectionState {
             return String.localizedStringWithFormat(String(localized: "%@ · Desktop Bridge"), host)
         }

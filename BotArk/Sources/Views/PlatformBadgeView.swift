@@ -154,9 +154,11 @@ struct BotAvatarView: View {
     let bot: SyncedBot
     let status: ConnectionStatus
     var size: CGFloat = 40
+    var showsDot: Bool
     @AppStorage private var custom: Data
 
-    init(bot: SyncedBot, status: ConnectionStatus, size: CGFloat = 40) {
+    init(bot: SyncedBot, status: ConnectionStatus, size: CGFloat = 40, showsDot: Bool = true) {
+        self.showsDot = showsDot
         self.bot = bot
         self.status = status
         self.size = size
@@ -181,12 +183,13 @@ struct BotAvatarView: View {
                         .stroke(ArkTheme.surface, lineWidth: 1.8)
                 )
                 .offset(x: 1.5, y: 1.5)
+                .opacity(showsDot ? 1 : 0)
         }
     }
 
     @ViewBuilder
     private var avatarCore: some View {
-        if !bot.usesBridgeAvatar, !custom.isEmpty, let image = UIImage(data: custom) {
+        if !custom.isEmpty, let image = UIImage(data: custom) {
             Image(uiImage: image).resizable().scaledToFill()
         } else if let rawAvatar = bot.avatar, let uiImage = Self.decodeBase64Image(rawAvatar) {
             Image(uiImage: uiImage)
@@ -245,11 +248,7 @@ struct PlatformBadgePill: View {
     }
 }
 
-private extension SyncedBot {
-    var usesBridgeAvatar: Bool { platformId == .metaMuse && !isStandaloneWeb }
-}
-
-private func duoKey(_ bot: SyncedBot, _ field: String) -> String {
+func duoKey(_ bot: SyncedBot, _ field: String) -> String {
     let parts = [bot.platformId.rawValue, bot.activeAccountId, bot.id]
     return "duo.profile." + field + "." + parts.map { Data($0.utf8).base64EncodedString() }.joined(separator: ".")
 }
@@ -280,7 +279,7 @@ struct DuoProfileButton: View {
     }
 }
 
-private struct DuoProfileEditor: View {
+struct DuoProfileEditor: View {
     let bot: SyncedBot
     let status: ConnectionStatus
     @Environment(\.dismiss) private var dismiss
@@ -303,11 +302,11 @@ private struct DuoProfileEditor: View {
                         BotAvatarView(bot: bot, status: status, size: 76)
                         VStack(alignment: .leading, spacing: 6) {
                             DuoName(bot: bot).font(.headline)
-                            Text(!bot.usesBridgeAvatar && !photo.isEmpty ? "本机照片" : (bot.avatar.flatMap { BotAvatarView.decodeBase64Image($0) } != nil ? "同步头像" : "默认头像"))
+                            Text(!photo.isEmpty ? "本机照片" : (bot.avatar.flatMap { BotAvatarView.decodeBase64Image($0) } != nil ? "同步头像" : "默认头像"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    if !bot.usesBridgeAvatar {
+                    Group {
                         PhotosPicker(selection: $item, matching: .images) {
                             Label("从相册更换头像", systemImage: "photo")
                         }.disabled(loading)
@@ -318,7 +317,7 @@ private struct DuoProfileEditor: View {
                         }
                     }
                 } footer: {
-                    Text(bot.usesBridgeAvatar ? "头像由电脑端 BotArk 同步。请在电脑的「Bot 形象造型」中导入 Muse 虚拟形象。" : "本机照片优先。未设置时使用电脑传来的头像，没有图片时显示表情或平台图标。")
+                    Text("本机照片优先，电脑同步不会覆盖。恢复后使用同步头像、表情或平台图标。")
                 }
                 Section {
                     TextField(bot.name, text: $alias).onChange(of: alias) { _, text in

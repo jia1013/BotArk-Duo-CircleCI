@@ -89,6 +89,26 @@ public enum KeychainStore {
         load([DirectHermesCredential].self, forKey: directHermesKey) ?? []
     }
 
+    // Only replace the expected set, without a delete-then-add gap for other accounts.
+    static func replaceDirectCredentials(expected: [DirectHermesCredential], remaining: [DirectHermesCredential]) -> Bool {
+        guard !expected.isEmpty, loadDirectHermesCredentials() == expected,
+              let data = try? JSONEncoder().encode(remaining) else { return false }
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecAttrAccount as String: directHermesKey]
+        let update: [String: Any] = [kSecValueData as String: data]
+        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        #if targetEnvironment(simulator)
+        if status == errSecMissingEntitlement {
+            do { try data.write(to: simulatorFallbackUrl(forKey: directHermesKey), options: [.atomic, .completeFileProtection]) }
+            catch { return false }
+        } else if status != errSecSuccess { return false }
+        #else
+        guard status == errSecSuccess else { return false }
+        #endif
+        return load([DirectHermesCredential].self, forKey: directHermesKey) == remaining
+    }
+
     public static func clearDirectHermesCredentials() {
         delete(forKey: directHermesKey)
     }

@@ -54,12 +54,26 @@ class DuoChecks(unittest.TestCase):
     def test_draft_lifetime(self):
         view=lambda n:(V/(n+".swift")).read_text()
         self.assertTrue('@Binding var chatDrafts' in root and '@Binding var roomDrafts' in root and 'chatDrafts: $chatDrafts' in view('BotArkApp') and 'roomDrafts: $roomDrafts' in view('BotArkApp'))
+    def test_local_hermes_route(self):
+        store=(V.parent/'Services/BotArkStore.swift').read_text()
+        self.assertIn('bot_ios_hermes_',store)
+        self.assertGreaterEqual(store.count('!bot.isPhoneHermes'),3)
+        self.assertIn('!bot.isPhoneHermes',(V/'ChatView.swift').read_text())
+    def test_scoped_removal(self):
+        store=(V.parent/'Services/BotArkStore.swift').read_text()
+        part=store.split('func removePhoneHermes(')[-1].split('func removeStandaloneBot')[0]
+        self.assertIn('isPhoneHermes',part)
+        self.assertIn('replaceDirectCredentials',part)
+        self.assertNotIn('unpairDesktop()',part)
+        self.assertIn('SecItemUpdate',(V.parent/'Services/KeychainStore.swift').read_text())
+        self.assertIn('removePhoneHermes(', (V/'SyncSettingsView.swift').read_text())
     def test_bridge_profile(self):
         profile=(V/'PlatformBadgeView.swift').read_text()
-        self.assertTrue('platformId == .metaMuse && !isStandaloneWeb' in profile)
-        self.assertTrue('if !bot.usesBridgeAvatar, !custom.isEmpty' in profile)
-        self.assertTrue('if !bot.usesBridgeAvatar {' in profile)
-        self.assertTrue('let rawAvatar = bot.avatar' in profile)
+        self.assertNotIn('usesBridgeAvatar', profile)
+        self.assertLess(profile.index('if !custom.isEmpty'), profile.index('let rawAvatar = bot.avatar'))
+        self.assertIn('PhotosPicker(selection:',profile)
+        self.assertIn('DuoProfileEditor(', (V/'BotListView.swift').read_text())
+        self.assertIn('BotAvatarView(bot:', (V/'RoomsView.swift').read_text())
         app=(V/'BotArkApp.swift').read_text()
         self.assertTrue('if !enabled || unlocked' in app and 'if !UserDefaults.standard.bool' not in app)
 

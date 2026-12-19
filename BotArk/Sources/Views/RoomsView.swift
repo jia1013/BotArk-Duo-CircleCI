@@ -686,12 +686,15 @@ struct RoomAvatarCluster: View {
 }
 
 struct RoomMemberAvatar: View {
+    @Environment(BotArkStore.self) private var store
     let member: SyncedRoomMember
     var size: CGFloat = 32
 
     var body: some View {
         ZStack {
-            if let platform = member.platform {
+            if let bot = store.snapshot.bots.first(where: { $0.id == member.botId }) {
+                BotAvatarView(bot: bot, status: store.status(for: bot), size: size, showsDot: false)
+            } else if let platform = member.platform {
                 LinearGradient(
                     colors: [platform.brandColor.opacity(0.16), platform.brandColor.opacity(0.05)],
                     startPoint: .topLeading,
@@ -1162,7 +1165,7 @@ struct CreateRoomSheet: View {
                                         toggleBot(bot.id)
                                     } label: {
                                         HStack(spacing: 10) {
-                                            PlatformIconView(platform: bot.platformId, size: 24)
+                                            BotAvatarView(bot: bot, status: store.status(for: bot), size: 34, showsDot: false)
                                                 .frame(width: 34, height: 34)
                                                 .background(
                                                     bot.platformId.brandColor.opacity(0.12),
@@ -1170,7 +1173,7 @@ struct CreateRoomSheet: View {
                                                 )
 
                                             VStack(alignment: .leading, spacing: 2) {
-                                                Text(bot.name)
+                                                DuoName(bot: bot)
                                                     .font(ArkFont.semibold(13.5))
                                                     .foregroundStyle(.primary)
                                                     .lineLimit(1)

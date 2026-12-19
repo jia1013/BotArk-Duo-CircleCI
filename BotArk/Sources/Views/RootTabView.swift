@@ -62,6 +62,14 @@ struct RootTabView: View {
             SyncSettingsView(store: store, showQRScanner: $showQRScanner, showAddHermes: $showAddHermes)
                 .tabItem { label(.sync) }.tag(BotArkTab.sync)
         }
+        .environment(store)
+        .onChange(of: store.snapshot.bots.map(\.id)) { old, new in
+            for id in old where id.hasPrefix("bot_ios_hermes_") && !new.contains(id) {
+                chatDrafts.removeValue(forKey: id)
+                if secondID == id { secondID = nil }
+                if activeChatBotId == id { closeChat() }
+            }
+        }
         .sheet(isPresented: $showQRScanner) {
             QRScannerSheet(store: store)
         }
