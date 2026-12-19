@@ -141,7 +141,8 @@ struct RootTabView: View {
 
     private func mirrorDraft(_ text: String, to id: String) {
         guard !text.isEmpty else { return }
-        chatDrafts[id, default: ""] += (chatDrafts[id].isEmpty ? "" : "\n\n") + text
+        let existing = chatDrafts[id] ?? ""
+        chatDrafts[id] = existing.isEmpty ? text : existing + "\n\n" + text
     }
 
     private func handlePickPlatform(_ platform: PlatformId) {
