@@ -28,7 +28,22 @@ public final class BotArkStore {
     public var snapshot: WorkspaceSnapshot = .empty
     public var pairedDesktop: PairedDesktopInfo?
     public var directHermesCredentials: [DirectHermesCredential] = []
-    public var connectionState: BridgeConnectionState = .unpaired
+    public private(set) var bridgeTrace: [String] = []
+    private var socketEpoch = UUID()
+    private func trace(_ text: String) {
+        let time = String(format: "%.2f", ProcessInfo.processInfo.systemUptime)
+        bridgeTrace = Array((bridgeTrace + [time + " " + text]).suffix(10))
+    }
+    public var connectionState: BridgeConnectionState = .unpaired {
+        didSet {
+            switch connectionState {
+            case .offline: trace("offline")
+            case .connecting: trace("connecting")
+            case .connected(_, let host): trace("HTTP OK " + host)
+            case .unpaired: bridgeTrace = []
+            }
+        }
+    }
     public var typingByBotId: [String: Bool] = [:]
     public var lastError: String?
     public var pairingBusy = false
@@ -166,7 +181,6 @@ public final class BotArkStore {
                 let fresh = try await bridge.fetchSnapshot(desktop: desktop)
                 guard pairedDesktop == desktop else { return }
                 applySnapshot(fresh)
-                reconnectAttempt = 0
                 connectionState = .connected(hostName: desktop.hostName, activeHost: best)
                 openLiveSocket(for: desktop)
                 return
@@ -179,7 +193,11 @@ public final class BotArkStore {
             } catch {
                 guard pairedDesktop == desktop else { return }
                 lastError = error.localizedDescription
+                trace("HTTP snapshot \((error as NSError).code)")
             }
+        } else {
+            let report = await bridge.probeReport
+            trace("Ping " + report)
         }
         guard pairedDesktop == desktop else { return }
         connectionState = .offline(hostName: desktop.hostName)
@@ -189,6 +207,7 @@ public final class BotArkStore {
     public func unpairDesktop() {
         reconnectTask?.cancel()
         reconnectTask = nil
+        socketEpoch = UUID()
         Task { await bridge.disconnectWebSocket() }
         KeychainStore.clearPairedDesktop()
         pairedDesktop = nil
@@ -589,17 +608,29 @@ public final class BotArkStore {
 
     private func openLiveSocket(for desktop: PairedDesktopInfo) {
         reconnectTask?.cancel()
+        let epoch = UUID()
+        socketEpoch = epoch
+        trace("WS start")
         Task {
+            guard socketEpoch == epoch else { return }
             await bridge.connectWebSocket(
                 desktop: desktop,
                 onEvent: { [weak self] env in
                     Task { @MainActor in
-                        self?.handleWsEnvelope(env)
+                        guard let self, self.socketEpoch == epoch else { return }
+                        if self.reconnectAttempt != 0 || self.bridgeTrace.last?.hasSuffix("WS start") == true {
+                            self.trace("WS received")
+                            self.reconnectAttempt = 0
+                        }
+                        self.handleWsEnvelope(env)
                     }
                 },
-                onDisconnect: { [weak self] _ in
+                onDisconnect: { [weak self] error in
+                    let detail = error?.localizedDescription ?? "WS closed"
                     Task { @MainActor in
-                        guard let self, let current = self.pairedDesktop else { return }
+                        guard let self, self.socketEpoch == epoch, let current = self.pairedDesktop else { return }
+                        self.socketEpoch = UUID()
+                        self.trace(detail)
                         self.connectionState = .offline(hostName: current.hostName)
                         self.scheduleReconnect()
                     }

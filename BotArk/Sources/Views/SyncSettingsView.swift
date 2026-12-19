@@ -129,6 +129,13 @@ struct SyncSettingsView: View {
                             .background(Color.white.opacity(0.09), in: Capsule())
                     }
 
+                    if !store.bridgeTrace.isEmpty {
+                        Text(verbatim: store.bridgeTrace.joined(separator: "\n"))
+                            .font(ArkFont.mono(11))
+                            .foregroundStyle(Color.white.opacity(0.85))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     HStack(spacing: 8) {
                         Button {
                             Task { await store.reconnectDesktop() }

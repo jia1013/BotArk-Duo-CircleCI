@@ -36,31 +36,34 @@ public actor DesktopBridgeClient {
     }
 
     /// Probes all advertised LAN / Tailscale IP candidates in parallel and returns the fastest responsive host.
+    public private(set) var probeReport = ""
     public func probeBestHost(hosts: [String], port: Int) async -> String? {
-        await withTaskGroup(of: String?.self) { group in
+        probeReport = ""
+        return await withTaskGroup(of: (String?, String).self) { group in
             for host in hosts {
                 group.addTask { [session] in
-                    guard let url = URL(string: "http://\(host):\(port)/api/mobile/v1/ping") else { return nil }
-                    var req = URLRequest(url: url)
-                    req.timeoutInterval = 3.0
+                    guard let url = URL(string: "http://\(host):\(port)/api/mobile/v1/ping") else { return (nil, "URL") }
+                    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+                    req.httpMethod = "GET"
                     do {
                         let (data, resp) = try await session.data(for: req)
-                        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
-                        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                           obj["ok"] as? Bool == true {
-                            return host
-                        }
-                        return nil
+                        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                        guard code == 200 else { return (nil, "\(host) HTTP \(code)") }
+                        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                              obj["ok"] as? Bool == true else { return (nil, "\(host) JSON") }
+                        return (host, "")
                     } catch {
-                        return nil
+                        let e = error as NSError
+                        return (nil, "\(host) \(e.domain) \(e.code)")
                     }
                 }
             }
-            for await result in group {
-                if let winner = result {
+            for await (winner, detail) in group {
+                if let winner {
                     group.cancelAll()
                     return winner
                 }
+                probeReport += detail + " "
             }
             return nil
         }
@@ -71,7 +74,7 @@ public actor DesktopBridgeClient {
         payload: PairingPayload
     ) async throws -> (PairedDesktopInfo, WorkspaceSnapshot, [DirectHermesCredential]) {
         guard let activeHost = await probeBestHost(hosts: payload.hosts, port: payload.port) else {
-            throw DesktopBridgeError.noReachableHost(payload.hosts)
+            throw DesktopBridgeError.serverError("Ping: " + probeReport)
         }
         guard let url = URL(string: "http://\(activeHost):\(payload.port)/api/mobile/v1/pair") else {
             throw DesktopBridgeError.invalidResponse("Bad pair URL")
@@ -275,6 +278,7 @@ public actor DesktopBridgeClient {
         }
 
         let task = session.webSocketTask(with: url)
+        task.maximumMessageSize = 16 * 1024 * 1024
         self.wsTask = task
         task.resume()
 
@@ -296,7 +300,8 @@ public actor DesktopBridgeClient {
                     }
                 } catch {
                     if !Task.isCancelled {
-                        onDisconnect(error)
+                        let e = error as NSError
+                        onDisconnect(DesktopBridgeError.serverError("WS \(e.domain) \(e.code) · close \(task.closeCode.rawValue)"))
                     }
                     break
                 }
