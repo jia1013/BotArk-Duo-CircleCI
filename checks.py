@@ -3,6 +3,49 @@ import plistlib,unittest
 V=Path('BotArk/Sources/Views')
 root=(V/'RootTabView.swift').read_text()
 class DuoChecks(unittest.TestCase):
+    def test_workbench(self):
+        work=(V/'DuoWorkbench.swift').read_text()
+        project=Path('BotArk/BotArk.xcodeproj/project.pbxproj').read_text()
+        self.assertEqual(project.count('DuoWorkbench.swift in Sources'),2)
+        for x in ['DuoLibrary','DuoHermesPanel','DuoPreferences','DuoPhrases','DuoFilePreview','DuoSaved']:
+            self.assertIn(x,work)
+        self.assertIn('DuoWorkbench(',root)
+    def test_safe_restore(self):
+        work=(V/'DuoWorkbench.swift').read_text().split('struct DuoPreferences:')[1]
+        for x in ['apiKey','deviceToken','duo.touch','directHermesCredentials','dictionaryRepresentation']:
+            self.assertNotIn(x,work)
+        self.assertIn('validate()',work)
+        self.assertIn('fileImporter',work)
+    def test_favorite_reachable_from_messages(self):
+        chat=(V/'ChatView.swift').read_text()
+        rooms=(V/'RoomsView.swift').read_text()
+        work=(V/'DuoWorkbench.swift').read_text()
+        self.assertIn('收藏回答', chat)
+        self.assertIn('收藏回答', rooms)
+        self.assertIn('DuoFavoritesStore.save', chat)
+        self.assertIn('DuoFavoritesStore.save', rooms)
+        self.assertIn('DuoFavoritesStore', work)
+        self.assertIn('duo.saved.v1', work)
+
+    def test_compare_no_auto_send(self):
+        code=root.split('private func mirrorDraft(')[1].split('private func handlePickPlatform')[0]
+        self.assertIn('chatDrafts',code)
+        self.assertNotIn('sendMessage',code)
+        for file in ['ChatView','RoomsView']:
+            self.assertIn('DuoReadingMenu(draft: $draft)',(V/(file+'.swift')).read_text())
+
+    def test_phone_order(self):
+        x=(V/'BotListView.swift').read_text()
+        for key in ['duo.profile.layout', '.onMove', 'isPinned($0)', '跟随电脑']:
+            self.assertIn(key,x)
+    def test_review_before_forward(self):
+        self.assertIn('duoForward', (V/'ChatView.swift').read_text())
+        part=root.split('private func stageForward')[1].split('private func handlePickPlatform')[0]
+        self.assertIn('!$0.isStandaloneWeb',part)
+        for kind in ['chatDrafts','roomDrafts']: self.assertIn(kind+'[id] = append',part)
+        self.assertNotIn('sendMessage',part)
+
+
     def test_route_wiring(self):
         store=(V.parent/'Services/BotArkStore.swift').read_text()
         for key in ['NWPathMonitor()', 'pathUpdateHandler', 'probeMillis', 'socketEpoch == epoch']:

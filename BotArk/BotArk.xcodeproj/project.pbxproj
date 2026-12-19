@@ -21,6 +21,7 @@
 		7DEFDEAA5AECC8E3BD6651E3 /* BotArkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C4071142A7324A7DE5D74F1 /* BotArkStore.swift */; };
 		83F7B36E9B9818C35287CD3C /* StandaloneBotWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25BD4034BCAC8D4410013E12 /* StandaloneBotWebView.swift */; };
 		84082B8424F641D2DB2EDAF2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 7FAC39B77E6E821846094A99 /* Assets.xcassets */; };
+		E1D0BEEF0000000000000001 /* DuoWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1D0BEEF0000000000000002 /* DuoWorkbench.swift */; };
 		AC99A0A9940C8F36BC566BF0 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D421E4D33505238D2C84C35 /* ChatView.swift */; };
 		B7BC15E33A735EB76595849E /* PlusJakartaSans-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 402DAC420EF39516D2B0DFEB /* PlusJakartaSans-Bold.ttf */; };
 		C6E9D1C77DCF59509D0BF5DC /* BotListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C926A7C489C17FB34A432FA /* BotListView.swift */; };
@@ -51,6 +52,7 @@
 		5A946DAD022645259F6F5313 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		5A946DAD022645259F6F5314 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = zh-Hans; path = zh-Hans.lproj/Localizable.strings; sourceTree = "<group>"; };
 		063FAFCB0FC48429332792E7 /* SyncProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncProtocolTests.swift; sourceTree = "<group>"; };
+		E1D0BEEF0000000000000002 /* DuoWorkbench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuoWorkbench.swift; sourceTree = "<group>"; };
 		0D421E4D33505238D2C84C35 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
 		11B3C531B4746FC539D17EC1 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		164A36EA8BBC5C07274FF168 /* BotArkTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = BotArkTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -119,6 +121,7 @@
 				1D58FAF1BF12C3BADE6AF0C5 /* ApprovalsView.swift */,
 				F6F6463B8194B75E651BD4DE /* BotArkApp.swift */,
 				6C926A7C489C17FB34A432FA /* BotListView.swift */,
+				E1D0BEEF0000000000000002 /* DuoWorkbench.swift */,
 				0D421E4D33505238D2C84C35 /* ChatView.swift */,
 				A1C9998F25E8CAF5F0B3DE9C /* PlatformBadgeView.swift */,
 				46B91B7B4B2C0786F1752C45 /* QRScannerView.swift */,
@@ -278,6 +281,7 @@
 				CFA622F17392323B37B617B9 /* BotArkApp.swift in Sources */,
 				7DEFDEAA5AECC8E3BD6651E3 /* BotArkStore.swift in Sources */,
 				C6E9D1C77DCF59509D0BF5DC /* BotListView.swift in Sources */,
+				E1D0BEEF0000000000000001 /* DuoWorkbench.swift in Sources */,
 				AC99A0A9940C8F36BC566BF0 /* ChatView.swift in Sources */,
 				EEACECD7D25DF2FEDFD26B71 /* DesktopBridgeClient.swift in Sources */,
 				4C7ACF35171F48BB1F1DF925 /* DirectHermesClient.swift in Sources */,

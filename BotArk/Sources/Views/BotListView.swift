@@ -1,5 +1,69 @@
 import SwiftUI
 
+private struct DuoLayout: Codable {
+    var pins: [String: Bool] = [:]
+    var order: [String] = []
+    static func read(_ data: Data) -> Self { (try? JSONDecoder().decode(Self.self, from: data)) ?? Self() }
+    func pinned(_ bot: SyncedBot) -> Bool { pins[bot.id] ?? (bot.pinned == true) }
+    func sorted(_ bots: [SyncedBot]) -> [SyncedBot] {
+        guard !order.isEmpty else { return bots }
+        let rank = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+        return bots.sorted { (rank[$0.id] ?? Int.max) < (rank[$1.id] ?? Int.max) }
+    }
+}
+
+private struct DuoOrderSheet: View {
+    let bots: [SyncedBot]
+    @Binding var data: Data
+    @Environment(\.dismiss) private var dismiss
+    @State private var reset = false
+    var body: some View {
+        let current = DuoLayout.read(data)
+        let items = current.sorted(bots)
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(items) { bot in
+                        HStack {
+                            BotAvatarView(bot: bot, status: .offline, size: 32, showsDot: false)
+                            DuoName(bot: bot).lineLimit(1)
+                            Spacer()
+                            Button {
+                                var next = current
+                                next.pins[bot.id] = !current.pinned(bot)
+                                save(next)
+                            } label: {
+                                Image(systemName: current.pinned(bot) ? "pin.fill" : "pin")
+                                    .foregroundStyle(current.pinned(bot) ? Color.orange : Color.secondary)
+                                    .frame(width: 44, height: 44)
+                            }.buttonStyle(.borderless).accessibilityLabel(current.pinned(bot) ? "取消置顶" : "置顶")
+                        }
+                    }.onMove { offsets, index in
+                        var ids = items.map(\.id)
+                        ids.move(fromOffsets: offsets, toOffset: index)
+                        var next = current
+                        next.order = ids + current.order.filter { !ids.contains($0) }
+                        save(next)
+                    }
+                } footer: {
+                    Text("拖动右侧手柄排序，点图钉置顶。保留电脑分组，分别在置顶区和各组内生效。只影响这台手机。")
+                }
+                Button("恢复跟随电脑", role: .destructive) { reset = true }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("手机排序与置顶").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .alert("清除本机排序与置顶？", isPresented: $reset) {
+                Button("取消", role: .cancel) {}
+                Button("跟随电脑", role: .destructive) { data = Data() }
+            }
+        }
+    }
+    private func save(_ value: DuoLayout) {
+        if let encoded = try? JSONEncoder().encode(value) { data = encoded }
+    }
+}
+
 struct BotListView: View {
     @Bindable var store: BotArkStore
     @Binding var showQRScanner: Bool
@@ -15,6 +79,8 @@ struct BotListView: View {
     @State private var removalFailed = false
     @State private var editBot: SyncedBot?
     @ViewBuilder private func duoActions(_ bot: SyncedBot) -> some View {
+        Button { toggleLocalPin(bot) } label: { Label(isPinned(bot) ? "取消手机置顶" : "手机置顶", systemImage: isPinned(bot) ? "pin.slash" : "pin") }
+        Button { organizing = true } label: { Label("调整排序", systemImage: "arrow.up.arrow.down") }
         Button { onSelectBot(bot.id) } label: { Label("打开聊天", systemImage: "bubble.left") }
         Button { editBot = bot } label: { Label("头像与备注", systemImage: "person.crop.square") }
         if bot.isPhoneHermes, let cred = store.directCredential(for: bot), store.phoneHermes(for: cred)?.id == bot.id {
@@ -28,11 +94,20 @@ struct BotListView: View {
         }
     }
 
+    @AppStorage("duo.profile.layout.v1") private var layoutData = Data()
+    @State private var organizing = false
     @State private var selectedPlatform: PlatformId? = nil
+    private var layout: DuoLayout { DuoLayout.read(layoutData) }
+    private func isPinned(_ bot: SyncedBot) -> Bool { layout.pinned(bot) }
+    private func toggleLocalPin(_ bot: SyncedBot) {
+        var next = layout
+        next.pins[bot.id] = !next.pinned(bot)
+        if let data = try? JSONEncoder().encode(next) { layoutData = data }
+    }
     @State private var glowBreath = false
 
     private var filteredBots: [SyncedBot] {
-        store.snapshot.bots.filter { bot in
+        layout.sorted(store.snapshot.bots).filter { bot in
             if let filter = selectedPlatform, bot.platformId != filter {
                 return false
             }
@@ -41,11 +116,11 @@ struct BotListView: View {
     }
 
     private var pinnedBots: [SyncedBot] {
-        filteredBots.filter { $0.pinned == true }
+        filteredBots.filter { isPinned($0) }
     }
 
     private var unpinnedBots: [SyncedBot] {
-        filteredBots.filter { $0.pinned != true }
+        filteredBots.filter { !isPinned($0) }
     }
 
     var body: some View {
@@ -85,6 +160,9 @@ struct BotListView: View {
             Text((cred.botName ?? "Hermes") + " · " + (URL(string: cred.baseUrl)?.host ?? "") + "\n移除手机上的密钥、聊天、草稿、头像和备注，不影响电脑和服务器。不可撤销。")
         }
         .alert("未能确认移除，请重新打开应用检查账号", isPresented: $removalFailed) { Button("好") {} }
+        .sheet(isPresented: $organizing) {
+            DuoOrderSheet(bots: store.snapshot.bots, data: $layoutData)
+        }
         .sheet(item: $editBot) { bot in
             DuoProfileEditor(bot: bot, status: store.status(for: bot))
         }
@@ -370,6 +448,9 @@ struct BotListView: View {
     private var platformFilterStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
+                Button { organizing = true } label: {
+                    Image(systemName: "slider.horizontal.3").frame(width: 40, height: 36)
+                }.accessibilityLabel("手机排序与置顶")
                 filterPill(title: String(localized: "All"), platform: nil, count: store.snapshot.bots.count)
                 ForEach(PlatformId.allCases) { platform in
                     let count = store.snapshot.bots.filter { $0.platformId == platform }.count

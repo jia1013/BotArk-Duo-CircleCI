@@ -581,7 +581,7 @@ struct RoomChatView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button { showInspector = true } label: { Label("成员与任务", systemImage: "person.2.fill") }
             }
-            ToolbarItem(placement: .primaryAction) { DuoReadingMenu() }
+            ToolbarItem(placement: .primaryAction) { DuoReadingMenu(draft: $draft) }
         }
     }
 
@@ -901,7 +901,7 @@ private struct RoomMessageRow: View {
                             topTrailingRadius: 16,
                             style: .continuous
                         )
-                        DuoReadableText(raw: displayBody(message.text), outgoing: message.isUser)
+                        DuoReadableText(raw: displayBody(message.text), outgoing: message.isUser) { DuoFavoritesStore.save(text: displayBody(message.text), botName: message.author) } // 收藏回答
                             .padding(.horizontal, 12)
                             .padding(.vertical, 9)
                             .background(message.isUser ? ArkTheme.ink : ArkTheme.surface, in: bubbleShape)

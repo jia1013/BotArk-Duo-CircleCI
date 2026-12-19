@@ -6,6 +6,7 @@ enum BotArkTab: Hashable, CaseIterable {
     case rooms
     case approvals
     case sync
+    case workbench
 
     var label: String {
         switch self {
@@ -13,6 +14,7 @@ enum BotArkTab: Hashable, CaseIterable {
         case .rooms: return String(localized: "Rooms")
         case .approvals: return String(localized: "Approvals")
         case .sync: return String(localized: "Sync")
+        case .workbench: return "工作台"
         }
     }
 
@@ -21,7 +23,79 @@ enum BotArkTab: Hashable, CaseIterable {
         case .chats: return "bubble.left.and.bubble.right.fill"
         case .rooms: return "person.3.fill"
         case .approvals: return "checkmark.shield.fill"
-        case .sync: return "dot.radiowaves.left.and.right"
+        case .sync: return "square.grid.2x2.fill"
+        case .workbench: return "square.grid.2x2.fill"
+        }
+    }
+}
+
+private struct DuoForwardText: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+private struct DuoForwardPicker: View {
+    let store: BotArkStore
+    let text: String
+    let chatDrafts: [String: String]
+    let roomDrafts: [String: String]
+    let choose: (String, Bool) -> Void
+    @State private var query = ""
+    @Environment(\.dismiss) private var dismiss
+    private var bots: [SyncedBot] {
+        store.snapshot.bots.filter { bot in
+            guard !bot.isStandaloneWeb else { return false }
+            let alias = UserDefaults.standard.string(forKey: duoKey(bot, "name")) ?? ""
+            return query.isEmpty || [bot.name, alias, bot.platformId.shortLabel].contains { $0.localizedCaseInsensitiveContains(query) }
+        }
+    }
+    private var rooms: [SyncedRoom] {
+        (store.snapshot.rooms ?? []).filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+    }
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text(verbatim: String(text.prefix(220))).lineLimit(4).font(.subheadline)
+                } footer: {
+                    Text("仅将文字追加到目标草稿，确认后再手动发送。不含附件。独立网页机器人请用复制粘贴。")
+                }
+                if !bots.isEmpty {
+                    Section("聊天") {
+                        ForEach(bots) { bot in
+                            Button { choose(bot.id, false) } label: {
+                                HStack {
+                                    BotAvatarView(bot: bot, status: store.status(for: bot), size: 34)
+                                    VStack(alignment: .leading) {
+                                        DuoName(bot: bot)
+                                        Text(store.transportSummary(for: bot)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if chatDrafts[bot.id]?.isEmpty == false { Text("追加").font(.caption).foregroundStyle(.secondary) }
+                                }
+                            }.foregroundStyle(.primary)
+                        }
+                    }
+                }
+                if !rooms.isEmpty {
+                    Section("协作群") {
+                        ForEach(rooms) { room in
+                            Button { choose(room.id, true) } label: {
+                                HStack {
+                                    Image(systemName: "person.3.fill").frame(width: 34)
+                                    Text(room.title)
+                                    Spacer()
+                                    if roomDrafts[room.id]?.isEmpty == false { Text("追加").font(.caption).foregroundStyle(.secondary) }
+                                }
+                            }.foregroundStyle(.primary)
+                        }
+                    }
+                }
+                if rooms.isEmpty && bots.isEmpty { Text("没有匹配的聊天或协作群").foregroundStyle(.secondary) }
+            }
+            .navigationTitle("转发到草稿").navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, prompt: "名称、备注、平台或群名")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
         }
     }
 }
@@ -43,6 +117,33 @@ struct RootTabView: View {
     @Binding var chatDrafts: [String: String]
     @Binding var roomDrafts: [String: String]
 
+    @State private var forward: DuoForwardText?
+
+    private func stageForward(_ text: String, id: String, room: Bool) {
+        func append(_ old: String?) -> String {
+            guard let old, !old.isEmpty else { return text }
+            return old + "\n\n" + text
+        }
+        if room {
+            guard store.snapshot.rooms?.contains(where: { $0.id == id }) == true else { return }
+            roomDrafts[id] = append(roomDrafts[id])
+            selectedTab = .rooms
+            activeRoomId = id
+            roomColumn = .detail
+        } else {
+            guard store.snapshot.bots.contains(where: { $0.id == id && !$0.isStandaloneWeb }) else { return }
+            chatDrafts[id] = append(chatDrafts[id])
+            selectedTab = .chats
+            openBotDetail(id)
+        }
+        forward = nil
+    }
+
+    private func mirrorDraft(_ text: String, to id: String) {
+        guard !text.isEmpty else { return }
+        chatDrafts[id, default: ""] += (chatDrafts[id].isEmpty ? "" : "\n\n") + text
+    }
+
     private func handlePickPlatform(_ platform: PlatformId) {
         if platform == .orca { return }
         if platform == .hermes {
@@ -61,8 +162,16 @@ struct RootTabView: View {
                 .tag(BotArkTab.approvals)
             SyncSettingsView(store: store, showQRScanner: $showQRScanner, showAddHermes: $showAddHermes)
                 .tabItem { label(.sync) }.tag(BotArkTab.sync)
+            DuoWorkbench(store: store)
+                .tabItem { label(.workbench) }.tag(BotArkTab.workbench)
         }
         .environment(store)
+        .environment(\.duoForward, { text in forward = DuoForwardText(text: text) })
+        .sheet(item: $forward) { item in
+            DuoForwardPicker(store: store, text: item.text, chatDrafts: chatDrafts, roomDrafts: roomDrafts) { id, room in
+                stageForward(item.text, id: id, room: room)
+            }
+        }
         .onChange(of: store.snapshot.bots.map(\.id)) { old, new in
             for id in old where id.hasPrefix("bot_ios_hermes_") && !new.contains(id) {
                 chatDrafts.removeValue(forKey: id)

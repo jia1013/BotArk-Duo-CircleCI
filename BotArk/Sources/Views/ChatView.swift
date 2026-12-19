@@ -157,6 +157,7 @@ struct ChatView: View {
                             ForEach(messages) { message in
                                 MessageBubbleRow(
                                     message: message,
+                                    botName: bot.name,
                                     platform: bot.platformId,
                                     onOpenImage: { img in
                                         previewImageItem = PreviewableImageItem(image: img)
@@ -347,7 +348,7 @@ struct ChatView: View {
                     }.disabled(!canSend)
                 }
             }
-            ToolbarItem(placement: .primaryAction) { DuoReadingMenu() }
+            ToolbarItem(placement: .primaryAction) { DuoReadingMenu(draft: $draft) }
         }
     }
 
@@ -509,6 +510,7 @@ private struct PendingAttachmentChipView: View {
 
 private struct MessageBubbleRow: View {
     let message: SyncedMessage
+    let botName: String
     let platform: PlatformId
     let onOpenImage: (UIImage) -> Void
     let onOpenVideo: (SyncedMediaPart) -> Void
@@ -593,7 +595,7 @@ private struct MessageBubbleRow: View {
                         topTrailingRadius: 18,
                         style: .continuous
                     )
-                    DuoReadableText(raw: message.text, outgoing: message.isUser)
+                    DuoReadableText(raw: message.text, outgoing: message.isUser) { DuoFavoritesStore.save(text: message.text, botName: botName) }
                         .padding(.horizontal, 13)
                         .padding(.vertical, 10)
                         .background(message.isUser ? ArkTheme.ink : ArkTheme.surface, in: bubbleShape)
@@ -621,9 +623,11 @@ private struct MessageBubbleRow: View {
 }
 
 struct DuoReadingMenu: View {
+    @Binding var draft: String
     @AppStorage("duo.textSize") private var size = 16
     var body: some View {
         Menu {
+            Button { draft += (draft.isEmpty ? "" : "\n") + "请先总结结论，再列出下一步。" } label: { Label("插入总结提示", systemImage: "text.badge.plus") }
             Picker("消息字号", selection: $size) {
                 ForEach([14, 16, 18, 20, 24], id: \.self) { number in
                     Text("\(number) pt").tag(number)
@@ -672,11 +676,29 @@ struct DuoScrollTracking: ViewModifier {
     }
 }
 
+private struct DuoForwardKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Void)? = nil
+}
+extension EnvironmentValues {
+    var duoForward: ((String) -> Void)? {
+        get { self[DuoForwardKey.self] }
+        set { self[DuoForwardKey.self] = newValue }
+    }
+}
+
 struct DuoReadableText: View {
+    @Environment(\.duoForward) private var duoForward
     let raw: String
     let outgoing: Bool
     @AppStorage("duo.textSize") private var size = 16
     @State private var selecting = false
+    let onFavorite: (() -> Void)?
+
+    init(raw: String, outgoing: Bool, onFavorite: (() -> Void)? = nil) {
+        self.raw = raw
+        self.outgoing = outgoing
+        self.onFavorite = onFavorite
+    }
 
     private var rendered: AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
@@ -690,6 +712,10 @@ struct DuoReadableText: View {
             .foregroundStyle(outgoing ? ArkTheme.onInk : Color.primary)
             .fixedSize(horizontal: false, vertical: true)
             .contextMenu {
+                if let duoForward, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button { duoForward(raw) } label: { Label("转发到聊天或协作群", systemImage: "arrowshape.turn.up.right") }
+                }
+                if let onFavorite { Button { onFavorite() } label: { Label("收藏回答", systemImage: "star") } }
                 Button { selecting = true } label: { Label("选择部分文字", systemImage: "text.cursor") }
                 Button { UIPasteboard.general.string = String(rendered.characters) } label: {
                     Label("复制正文", systemImage: "doc.on.doc")
