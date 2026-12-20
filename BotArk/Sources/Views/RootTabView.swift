@@ -23,7 +23,7 @@ enum BotArkTab: Hashable, CaseIterable {
         case .chats: return "bubble.left.and.bubble.right.fill"
         case .rooms: return "person.3.fill"
         case .approvals: return "checkmark.shield.fill"
-        case .sync: return "square.grid.2x2.fill"
+        case .sync: return "arrow.triangle.2.circlepath"
         case .workbench: return "square.grid.2x2.fill"
         }
     }

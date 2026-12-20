@@ -3,6 +3,10 @@ import plistlib,unittest
 V=Path('BotArk/Sources/Views')
 root=(V/'RootTabView.swift').read_text()
 class DuoChecks(unittest.TestCase):
+    def test_tab_icons_distinct(self):
+        self.assertIn('case .sync: return "arrow.triangle.2.circlepath"', root)
+        self.assertIn('case .workbench: return "square.grid.2x2.fill"', root)
+
     def test_workbench(self):
         work=(V/'DuoWorkbench.swift').read_text()
         project=Path('BotArk/BotArk.xcodeproj/project.pbxproj').read_text()
