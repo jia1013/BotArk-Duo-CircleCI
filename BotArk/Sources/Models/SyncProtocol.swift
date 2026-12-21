@@ -9,6 +9,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
     case antigravity = "antigravity"
     case cue = "cue"
     case orca = "orca"
+    case dsBot = "ds-bot"
 
     public var id: String { rawValue }
 
@@ -21,6 +22,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .hermes: return "Hermes"
         case .antigravity: return "Antigravity"
         case .cue: return "Cue (Manus)"
+        case .dsBot: return "DS Bot"
         case .orca: return "Orca"
         }
     }
@@ -34,6 +36,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .hermes: return "Hermes"
         case .antigravity: return "Antigravity"
         case .cue: return "Cue"
+        case .dsBot: return "DS"
         case .orca: return "Orca"
         }
     }
@@ -48,6 +51,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .antigravity: return "PlatformAntigravity"
         case .cue: return "PlatformCue"
         case .orca: return "PlatformOrca"
+        case .dsBot: return "PlatformDSBot"
         }
     }
 
@@ -68,6 +72,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .hark: return "https://app.hark.com"
         case .cue: return "https://cue.im"
         case .orca: return "https://orca.dev/docs/bots"
+        case .dsBot: return "" // desktop bridge only
         case .hermes: return ""
         }
     }
@@ -82,6 +87,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .cue: return String(localized: "Manus Cue Personal Agent")
         case .hermes: return String(localized: "Open-Source SSE Gateway")
         case .orca: return "Orca Desktop Agent"
+        case .dsBot: return "DeepSeek Harness · DS Bot"
         }
     }
 

@@ -29,6 +29,17 @@ extension String { init(localized value: String) { self = value } }
         let sample = privateId.replacingOccurrences(of: #"{"id":"other","platformId":"future"},"#, with: "")
         let warning = try decoder.decode(MobileWsEnvelope.self, from: Data(sample.utf8)).snapshot?.syncWarning ?? ""
         precondition(!warning.contains("PRIVATE") && warning.contains("messages[*][0]"))
-        print("Pair sync OK")
+        let ds = sample.replacingOccurrences(of: "PRIVATE", with: "b").replacingOccurrences(of: "orca", with: "ds-bot")
+        let dsFrame = try decoder.decode(MobileWsEnvelope.self, from: Data(ds.utf8))
+        precondition(dsFrame.snapshot?.bots.first?.platformId.rawValue == "ds-bot")
+        precondition(dsFrame.snapshot?.accounts["a"]?.platformId.rawValue == "ds-bot")
+        precondition(dsFrame.snapshot?.messages["b"]?.first?.text == "ok")
+        precondition(!PlatformId.pickerOrder.contains { $0.rawValue == "ds-bot" })
+        let paired = try decoder.decode(PairApiResponse.self, from: Data(ds.replacingOccurrences(of: "\"type\":\"snapshot\"", with: "\"ok\":true").utf8))
+        precondition(paired.snapshot?.bots.first?.platformId.displayName == "DS Bot")
+        let cache = try JSONEncoder().encode(paired.snapshot)
+        let restoredDS = try decoder.decode(WorkspaceSnapshot.self, from: cache)
+        precondition(restoredDS.accounts["a"]?.platformId == .dsBot)
+        print("Pair sync + DS Bot OK")
     }
 }

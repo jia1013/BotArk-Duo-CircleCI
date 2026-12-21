@@ -146,7 +146,7 @@ struct RootTabView: View {
     }
 
     private func handlePickPlatform(_ platform: PlatformId) {
-        if platform == .orca { return }
+        if platform == .orca || platform == .dsBot { return }
         if platform == .hermes {
             showAddHermes = true
         } else {
