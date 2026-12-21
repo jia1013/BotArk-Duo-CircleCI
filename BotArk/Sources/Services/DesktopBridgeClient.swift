@@ -98,7 +98,7 @@ public actor DesktopBridgeClient {
     /// Performs single-use QR pairing handshake and returns PairedDesktopInfo + initial snapshot + optional decrypted Hermes credentials.
     public func pair(
         payload: PairingPayload
-    ) async throws -> (PairedDesktopInfo, WorkspaceSnapshot, [DirectHermesCredential]) {
+    ) async throws -> (PairedDesktopInfo, WorkspaceSnapshot?, [DirectHermesCredential], String?) {
         guard let activeHost = await probeBestHost(hosts: payload.hosts, port: payload.port) else {
             throw DesktopBridgeError.serverError("Ping: " + probeReport)
         }
@@ -123,10 +123,12 @@ public actor DesktopBridgeClient {
         guard let http = resp as? HTTPURLResponse else {
             throw DesktopBridgeError.invalidResponse("No HTTP status")
         }
-        let decoded = try JSONDecoder().decode(PairApiResponse.self, from: data)
+        let decoded: PairApiResponse
+        do { decoded = try JSONDecoder().decode(PairApiResponse.self, from: data) }
+        catch { throw DesktopBridgeError.invalidResponse("Pair HTTP \(http.statusCode) · " + syncFailure(error)) }
         guard http.statusCode == 200, decoded.ok,
               let deviceId = decoded.deviceId,
-              let deviceToken = decoded.deviceToken else {
+              let deviceToken = decoded.deviceToken, !deviceId.isEmpty, !deviceToken.isEmpty else {
             throw DesktopBridgeError.serverError(decoded.message ?? String.localizedStringWithFormat(String(localized: "Pairing failed (HTTP %lld)"), http.statusCode))
         }
 
@@ -149,7 +151,7 @@ public actor DesktopBridgeClient {
             pairedAtMs: Date().timeIntervalSince1970 * 1000,
             serverCapabilities: decoded.capabilities
         )
-        return (info, decoded.snapshot ?? .empty, directCreds)
+        return (info, decoded.snapshot, directCreds, decoded.snapshotError)
     }
 
     public func fetchSnapshot(desktop: PairedDesktopInfo) async throws -> WorkspaceSnapshot {
@@ -173,7 +175,10 @@ public actor DesktopBridgeClient {
             throw DesktopBridgeError.serverError(String.localizedStringWithFormat(String(localized: "Snapshot sync failed (HTTP %lld)"), http.statusCode))
         }
         struct Wrapper: Decodable { let ok: Bool; let snapshot: WorkspaceSnapshot; let capabilities: [String]? }
-        let decoded = try JSONDecoder().decode(Wrapper.self, from: data)
+        let decoded: Wrapper
+        do { decoded = try JSONDecoder().decode(Wrapper.self, from: data) }
+        catch { throw DesktopBridgeError.invalidResponse("Snapshot · " + syncFailure(error)) }
+        guard decoded.ok else { throw DesktopBridgeError.invalidResponse("Snapshot ok=false") }
         return (decoded.snapshot, decoded.capabilities ?? [])
     }
 
@@ -327,6 +332,7 @@ public actor DesktopBridgeClient {
     /// Opens an authenticated live WebSocket stream to BotArk Desktop.
     public func connectWebSocket(
         desktop: PairedDesktopInfo,
+        onWarning: @escaping @Sendable (String) -> Void,
         onEvent: @escaping @Sendable (MobileWsEnvelope) -> Void,
         onDisconnect: @escaping @Sendable (Error?) -> Void
     ) {
@@ -353,10 +359,11 @@ public actor DesktopBridgeClient {
                     case .data(let d): rawData = d
                     @unknown default: rawData = nil
                     }
-                    if let rawData, let env = try? decoder.decode(MobileWsEnvelope.self, from: rawData) {
-                        if env.type != "pong" {
-                            onEvent(env)
-                        }
+                    if let rawData {
+                        do {
+                            let env = try decoder.decode(MobileWsEnvelope.self, from: rawData)
+                            if env.type != "pong" { onEvent(env) }
+                        } catch { onWarning("WS · " + syncFailure(error)) }
                     }
                 } catch {
                     if !Task.isCancelled {

@@ -540,6 +540,12 @@ public struct WorkspaceSnapshot: Codable, Equatable, Sendable {
     public var approvals: [String: [SyncedApproval]]
     public var rooms: [SyncedRoom]?
 
+    // Ephemeral diagnostics: never serialize them into the cache or exports.
+    var syncWarning: String? = nil
+    private enum CodingKeys: String, CodingKey {
+        case version, updatedAtMs, hostName, selectedBotId, groups, bots, accounts, messages, approvals, rooms
+    }
+
     public static let empty = WorkspaceSnapshot(
         version: 1,
         updatedAtMs: 0,
@@ -586,6 +592,73 @@ public struct WorkspaceSnapshot: Codable, Equatable, Sendable {
             return copy
         }
         return result
+    }
+}
+
+
+// Keep dynamic account/bot identifiers and server-provided values out of diagnostics.
+func syncFailure(_ error: Error) -> String {
+    let context: DecodingError.Context
+    let kind: String
+    var suffix = ""
+    switch error {
+    case DecodingError.keyNotFound(let key, let c): context = c; kind = "缺少字段"; suffix = "." + key.stringValue
+    case DecodingError.typeMismatch(_, let c): context = c; kind = "类型不符"
+    case DecodingError.valueNotFound(_, let c): context = c; kind = "空值"
+    case DecodingError.dataCorrupted(let c): context = c; kind = "无效值或 JSON"
+    default: return "无法读取同步数据"
+    }
+    var path = "$"
+    var dynamicKey = false
+    for key in context.codingPath {
+        if dynamicKey { path += "[*]"; dynamicKey = false; continue }
+        if let i = key.intValue { path += "[\(i)]"; continue }
+        path += "." + key.stringValue
+        dynamicKey = ["accounts", "messages", "approvals"].contains(key.stringValue)
+    }
+    return path + suffix + "：" + kind
+}
+
+private struct SyncRow<Value: Decodable>: Decodable {
+    let result: Result<Value, Error>
+    init(from decoder: Decoder) throws { result = Result { try Value(from: decoder) } }
+}
+
+extension WorkspaceSnapshot {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        var warnings: [String] = []
+        func valid<T>(_ row: SyncRow<T>) -> T? {
+            switch row.result {
+            case .success(let value): return value
+            case .failure(let error): warnings.append(syncFailure(error)); return nil
+            }
+        }
+        func lists<T: Decodable>(_ key: CodingKeys, _: T.Type) throws -> [String: [T]] {
+            let values = try c.decode([String: SyncRow<[SyncRow<T>]>].self, forKey: key)
+            return values.compactMapValues { valid($0)?.compactMap(valid) }
+        }
+        version = try c.decode(Int.self, forKey: .version)
+        updatedAtMs = try c.decode(Double.self, forKey: .updatedAtMs)
+        hostName = try c.decode(String.self, forKey: .hostName)
+        selectedBotId = try c.decodeIfPresent(String.self, forKey: .selectedBotId)
+        groups = try c.decode([SyncRow<SyncedGroup>].self, forKey: .groups).compactMap(valid)
+        let rows = try c.decode([SyncRow<SyncedBot>].self, forKey: .bots)
+        bots = rows.compactMap(valid)
+        // Never replace a populated workspace with an entirely undecodable bot list.
+        if bots.isEmpty, let first = rows.first { _ = try first.result.get() }
+        accounts = try c.decode([String: SyncRow<SyncedAccount>].self, forKey: .accounts).compactMapValues(valid)
+        messages = try lists(.messages, SyncedMessage.self)
+        approvals = try lists(.approvals, SyncedApproval.self)
+        rooms = try c.decodeIfPresent([SyncRow<SyncedRoom>].self, forKey: .rooms)?.compactMap(valid)
+        if let first = warnings.first { syncWarning = "跳过 \(warnings.count) 条异常记录：" + first }
+    }
+}
+
+extension ConnectionStatus {
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = ConnectionStatus(rawValue: raw) ?? .offline
     }
 }
 
@@ -798,6 +871,25 @@ public struct PairingPayload: Equatable, Sendable {
 }
 
 public struct PairApiResponse: Codable, Sendable {
+    var snapshotError: String? = nil
+    private enum CodingKeys: String, CodingKey {
+        case ok, message, deviceId, deviceToken, hostName, fp, snapshot, directCredentialsEnc, capabilities
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decode(Bool.self, forKey: .ok)
+        message = try? c.decode(String.self, forKey: .message)
+        deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId)
+        deviceToken = try c.decodeIfPresent(String.self, forKey: .deviceToken)
+        hostName = try? c.decode(String.self, forKey: .hostName)
+        fp = try? c.decode(String.self, forKey: .fp)
+        directCredentialsEnc = try? c.decode(String.self, forKey: .directCredentialsEnc)
+        capabilities = try? c.decode([String].self, forKey: .capabilities)
+        do { snapshot = try c.decode(WorkspaceSnapshot.self, forKey: .snapshot) }
+        catch { snapshot = nil; if ok { snapshotError = syncFailure(error) } }
+    }
+
     public let ok: Bool
     public let message: String?
     public let deviceId: String?

@@ -185,8 +185,9 @@ struct QRScannerSheet: View {
 
     private func performPairing(uri: String) async {
         localError = nil
+        let previous = store.pairedDesktop?.deviceId
         await store.pair(withUri: uri)
-        if store.connectionState.isBridgeConnected {
+        if let registered = store.pairedDesktop?.deviceId, registered != previous {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             dismiss()
         } else {

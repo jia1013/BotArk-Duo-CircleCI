@@ -50,6 +50,13 @@ class DuoChecks(unittest.TestCase):
         self.assertNotIn('sendMessage',part)
 
 
+    def test_pair_recovery(self):
+        bridge=(V.parent/'Services/DesktopBridgeClient.swift').read_text()
+        store=(V.parent/'Services/BotArkStore.swift').read_text().split('public func pair(')[1].split('public func reconnectDesktop')[0]
+        self.assertNotIn('decoded.snapshot ?? .empty', bridge)
+        self.assertLess(store.index('savePairedDesktop(info)'), store.index('guard let initialSnapshot'))
+        self.assertIn('scheduleReconnect()', store)
+        self.assertIn('syncFailure(error)', bridge)
     def test_route_wiring(self):
         store=(V.parent/'Services/BotArkStore.swift').read_text()
         for key in ['NWPathMonitor()', 'pathUpdateHandler', 'probeMillis', 'socketEpoch == epoch']:

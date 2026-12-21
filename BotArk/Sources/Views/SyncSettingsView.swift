@@ -171,6 +171,9 @@ struct SyncSettingsView: View {
                         }
                         .font(.subheadline)
                     }
+                    if let notice = store.syncNotice {
+                        Text(verbatim: notice).font(.caption).foregroundStyle(.orange)
+                    }
                     if !store.bridgeTrace.isEmpty {
                         DisclosureGroup("连接诊断") {
                             Text(verbatim: store.bridgeTrace.joined(separator: "\n"))

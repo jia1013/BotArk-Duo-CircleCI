@@ -47,6 +47,7 @@ public final class BotArkStore {
     }
     public var typingByBotId: [String: Bool] = [:]
     public var desktopCapabilities: Set<String> = []
+    public private(set) var syncNotice: String?
     public var lastError: String?
     public var pairingBusy = false
 
@@ -184,13 +185,23 @@ public final class BotArkStore {
         defer { pairingBusy = false }
 
         do {
-            let (info, initialSnapshot, directCreds) = try await bridge.pair(payload: payload)
+            let (info, initialSnapshot, directCreds, issue) = try await bridge.pair(payload: payload)
+            socketEpoch = UUID()
+            await bridge.disconnectWebSocket()
             probeMillis = await bridge.probeMillis
             self.pairedDesktop = info
             self.desktopCapabilities = Set(info.serverCapabilities ?? [])
             KeychainStore.savePairedDesktop(info)
             if !directCreds.isEmpty {
                 mergeDirectHermesCredentials(directCreds)
+            }
+            guard let initialSnapshot else {
+                syncNotice = "电脑已登记，正在重试同步，无需再扫码。" + (issue ?? "")
+                lastError = syncNotice
+                trace(syncNotice ?? "Pair snapshot unavailable")
+                connectionState = .offline(hostName: info.hostName)
+                scheduleReconnect()
+                return
             }
             applySnapshot(initialSnapshot)
             connectionState = .connected(hostName: info.hostName, activeHost: info.activeHost)
@@ -248,7 +259,10 @@ public final class BotArkStore {
                 guard pairedDesktop == original else { return }
                 desktop = original
                 lastError = error.localizedDescription
-                trace("HTTP snapshot \((error as NSError).code)")
+                if case DesktopBridgeError.invalidResponse(let detail) = error {
+                    syncNotice = "已配对，无需再扫码。" + detail
+                    trace(detail)
+                } else { trace("HTTP snapshot \((error as NSError).code)") }
             }
         } else {
             let report = await bridge.probeReport
@@ -267,6 +281,7 @@ public final class BotArkStore {
         reconnectTask = nil
         socketEpoch = UUID()
         Task { await bridge.disconnectWebSocket() }
+        syncNotice = nil
         KeychainStore.clearPairedDesktop()
         pairedDesktop = nil
         desktopCapabilities = []
@@ -813,6 +828,13 @@ public final class BotArkStore {
             guard socketEpoch == epoch else { return }
             await bridge.connectWebSocket(
                 desktop: desktop,
+                onWarning: { [weak self] detail in
+                    Task { @MainActor in
+                        guard let self, self.socketEpoch == epoch else { return }
+                        self.syncNotice = detail
+                        self.trace(detail)
+                    }
+                },
                 onEvent: { [weak self] env in
                     Task { @MainActor in
                         guard let self, self.socketEpoch == epoch else { return }
@@ -910,6 +932,8 @@ public final class BotArkStore {
     // MARK: - Local Cache & Notifications
 
     private func applySnapshot(_ incoming: WorkspaceSnapshot) {
+        syncNotice = incoming.syncWarning
+        if let warning = syncNotice { trace(warning) }
         let localOnlyBots = snapshot.bots.filter { bot in
             (bot.isStandaloneWeb || bot.id.hasPrefix("bot_ios_")) &&
             !incoming.bots.contains(where: { $0.id == bot.id })
