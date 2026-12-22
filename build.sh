@@ -1,11 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-python3 -m unittest checks
+mkdir -p artifacts
+work=$(mktemp -d "$PWD/.duo.XXXXXX")
+log=$(mktemp)
+trap 'rm -f "$log"; if [ -n "${work:-}" ]; then rm -rf "$work"; fi' EXIT
+build_duo() {
+python3 -B -m unittest checks
 xcodebuild -version
 xcrun --sdk iphoneos --show-sdk-version
-work=$(mktemp -d "$PWD/.duo.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+
+swiftc BotArk/Sources/Models/SyncProtocol.swift Regression/Duo024.swift -o "$work/duo024"
+"$work/duo024"
 bundle=${BUNDLE_ID:-com.personal.botark.duo}
 xcodebuild -project BotArk/BotArk.xcodeproj -scheme BotArk -configuration Release \
   -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$work/DD" \
@@ -21,3 +27,6 @@ name=BotArk-Duo-unsigned.ipa
 python3 verify.py "$work/$name" "$bundle"
 mv "$work/$name" artifacts/
 (cd artifacts && shasum -a 256 "$name" > "$name.sha256")
+}
+trap 'rc=$?; grep -E "error:|BUILD FAILED|AssertionError|FAILED \(" "$log" > artifacts/build-errors.txt || true; exit "$rc"' ERR
+build_duo 2>&1 | tee "$log"

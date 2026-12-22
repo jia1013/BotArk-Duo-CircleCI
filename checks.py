@@ -3,6 +3,15 @@ import plistlib,unittest
 V=Path('BotArk/Sources/Views')
 root=(V/'RootTabView.swift').read_text()
 class DuoChecks(unittest.TestCase):
+    def test_024_wiring(self):
+        view=lambda n:(V/(n+'.swift')).read_text()
+        self.assertIn('DuoDecisionCard(store:',view('ApprovalsView'))
+        self.assertIn('DuoPortalButton',view('ChatView'))
+        self.assertIn('ShareLink(item: item.url',view('ChatView'))
+        self.assertIn('room.promptBudget',view('RoomsView'))
+        self.assertIn('room.memory',view('RoomsView'))
+        self.assertIn('duo.notify.room',view('SyncSettingsView'))
+        self.assertIn('decisions-v1',(V.parent/'Services/DesktopBridgeClient.swift').read_text())
     def test_tab_icons_distinct(self):
         self.assertIn('case .sync: return "arrow.triangle.2.circlepath"', root)
         self.assertIn('case .workbench: return "square.grid.2x2.fill"', root)

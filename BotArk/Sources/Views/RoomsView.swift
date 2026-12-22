@@ -948,6 +948,17 @@ private struct RoomMessageRow: View {
     }
 }
 
+private struct RoomMemoryLines: View {
+    let title:String
+    let lines:[String]?
+    var body: some View {
+        if let lines, !lines.isEmpty {
+            DisclosureGroup("\(title) · \(lines.count)") {
+                ForEach(lines.indices, id: \.self) { i in Text(verbatim: lines[i]).font(.callout).textSelection(.enabled) }
+            }
+        }
+    }
+}
 private struct RoomInspectorSheet: View {
     let room: SyncedRoom
     let onMention: (SyncedRoomMember) -> Void
@@ -956,6 +967,30 @@ private struct RoomInspectorSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                if let budget = room.promptBudget {
+                    Section("上下文预算 · 电脑端设置") {
+                        let preset = budget.preset ?? "default"
+                        LabeledContent("方案", value: ["compact":"精简","default":"默认","large":"大容量","custom":"自定义"][preset] ?? preset)
+                        if let n = budget.maxChars { LabeledContent("总字符",value:String(n)) }
+                        if let n = budget.memoryMaxChars { LabeledContent("记忆字符",value:String(n)) }
+                        if let n = budget.recentWindow { LabeledContent("最近消息窗口",value:String(n)) }
+                        if let n = budget.maxMessageChars { LabeledContent("单条字符",value:String(n)) }
+                    }
+                }
+                if let memory = room.memory {
+                    Section("房间记忆") {
+                        if let n = memory.coveredCount { LabeledContent("已覆盖",value:String(n)) }
+                        if let n = memory.foldedCount { LabeledContent("已折叠",value:String(n)) }
+                        if let note = memory.notes, !note.isEmpty { Text(verbatim:note).textSelection(.enabled) }
+                        RoomMemoryLines(title:"摘要",lines:memory.digest)
+                        RoomMemoryLines(title:"决策",lines:memory.decisions)
+                        RoomMemoryLines(title:"产物引用",lines:memory.artifacts)
+                        RoomMemoryLines(title:"历史决策",lines:memory.archivedDecisions)
+                    }
+                }
+                if !room.running, !room.isFinal, (room.turn ?? 0) >= room.turnLimit {
+                    Section("轮次已用完") { Text("请在电脑端选择继续轮次。手机不会自动重发上一条指令。") }
+                }
                 Section(String(localized: "Members")) {
                     ForEach(room.members) { member in
                         HStack(spacing: 10) {

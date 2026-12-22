@@ -25,7 +25,7 @@ struct BotArkApp: App {
     }
 }
 
-@MainActor private func duoAuthenticate(_ reason: String, enrolling: Bool) async -> Bool {
+@MainActor func duoAuthenticate(_ reason: String, enrolling: Bool) async -> Bool {
     let auth = LAContext()
     if enrolling {
         guard auth.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil),

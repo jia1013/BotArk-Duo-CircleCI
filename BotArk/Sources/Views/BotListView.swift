@@ -493,7 +493,7 @@ struct BotListView: View {
     private func pinnedBentoCard(_ bot: SyncedBot) -> some View {
         let status = store.status(for: bot)
         let lastMsg = store.snapshot.messages[bot.id]?.last
-        let pendingCount = (store.snapshot.approvals[bot.activeAccountId] ?? []).filter { $0.status == "pending" }.count
+        let pendingCount = store.pendingApprovals.filter { $0.accountId == bot.activeAccountId }.count + store.inbox.filter { $0.botId == bot.id && $0.accountId == bot.activeAccountId }.count
 
         return ZStack(alignment: .topTrailing) {
             // Subtle platform-tinted corner glow
@@ -584,7 +584,7 @@ struct BotListView: View {
         let status = store.status(for: bot)
         let lastMsg = store.snapshot.messages[bot.id]?.last
         let isTyping = store.typingByBotId[bot.id] == true
-        let pendingCount = (store.snapshot.approvals[bot.activeAccountId] ?? []).filter { $0.status == "pending" }.count
+        let pendingCount = store.pendingApprovals.filter { $0.accountId == bot.activeAccountId }.count + store.inbox.filter { $0.botId == bot.id && $0.accountId == bot.activeAccountId }.count
 
         return HStack(spacing: 11) {
             BotAvatarView(bot: bot, status: status, size: 40)

@@ -469,7 +469,63 @@ public struct SyncedRoomTaskCounts: Codable, Equatable, Sendable {
     }
 }
 
+public struct DuoRoomMemory: Codable, Equatable, Sendable {
+    let coveredCount, foldedCount: Int?
+    let decisions, artifacts, digest, archivedDecisions: [String]?
+    let notes: String?
+    let updatedAtMs: Double?
+}
+public struct DuoRoomBudget: Codable, Equatable, Sendable {
+    let preset: String?
+    let maxChars, memoryMaxChars, recentWindow, maxMessageChars: Int?
+}
+struct DuoLinks {
+    enum Route: String, CaseIterable, Identifiable {
+        case lan, tail, https
+        var id: String { rawValue }
+        var title: String { switch self {case .lan: return "局域网"; case .tail: return "Tailscale"; case .https: return "HTTPS"} }
+        var key: String { "duo.ds.portal." + rawValue }
+        func resolve(_ input: String) -> URL? {
+            guard let url = DuoPortal.origin(input), let host = url.host else { return nil }
+            if url.scheme == "https" { return self == .https ? url : nil }
+            return self == (host.hasPrefix("100.") ? .tail : .lan) ? url : nil
+        }
+    }
+    private let prefs: UserDefaults
+    init(_ defaults: UserDefaults = .standard) {
+        prefs = defaults
+        if let legacy = defaults.string(forKey:"duo.ds.portal"),
+           let route = Route.allCases.first(where: { $0.resolve(legacy) != nil }),
+           address(route).isEmpty, save(legacy, route) {
+            defaults.removeObject(forKey:"duo.ds.portal")
+        }
+    }
+    var last: Route { Route(rawValue:prefs.string(forKey:"duo.ds.last") ?? "") ?? .lan }
+    func address(_ route: Route) -> String { prefs.string(forKey:route.key) ?? "" }
+    @discardableResult func save(_ input:String,_ route:Route) -> Bool {
+        guard let url = route.resolve(input) else { return false }
+        prefs.set(url.absoluteString,forKey:route.key); prefs.set(route.rawValue,forKey:"duo.ds.last");return true
+    }
+    func forget(_ route:Route) { prefs.removeObject(forKey:route.key) }
+}
+enum DuoPortal {
+    static func origin(_ input: String) -> URL? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let c = URLComponents(string: text), let host = c.host, !host.isEmpty,
+              c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
+              c.path == "" || c.path == "/", (1...65535).contains(c.port ?? 443) else { return nil }
+        if c.scheme == "https" { return c.url }
+        let a = host.split(separator: ".", omittingEmptySubsequences: false)
+        let origin = "http://\(host):5666"
+        guard text == origin || text == origin + "/", a.count == 4,
+              a.allSatisfy({ s in UInt8(s).map { String($0) == String(s) } ?? false }),
+              let n = Int(a[1]), (a[0] == "192" && n == 168) || a[0] == "10" || (a[0] == "172" && (16...31).contains(n)) || (a[0] == "100" && (64...127).contains(n)) else { return nil }
+        return c.url
+    }
+}
 public struct SyncedRoom: Codable, Identifiable, Equatable, Sendable {
+    public var memory: DuoRoomMemory? = nil
+    public var promptBudget: DuoRoomBudget? = nil
     public let id: String
     public let title: String
     public let pinned: Bool?
@@ -545,11 +601,12 @@ public struct WorkspaceSnapshot: Codable, Equatable, Sendable {
     public var messages: [String: [SyncedMessage]]
     public var approvals: [String: [SyncedApproval]]
     public var rooms: [SyncedRoom]?
+    public var decisions: [DuoDecision]? = nil
 
     // Ephemeral diagnostics: never serialize them into the cache or exports.
     var syncWarning: String? = nil
     private enum CodingKeys: String, CodingKey {
-        case version, updatedAtMs, hostName, selectedBotId, groups, bots, accounts, messages, approvals, rooms
+        case version, updatedAtMs, hostName, selectedBotId, groups, bots, accounts, messages, approvals, rooms, decisions
     }
 
     public static let empty = WorkspaceSnapshot(
@@ -591,6 +648,7 @@ public struct WorkspaceSnapshot: Codable, Equatable, Sendable {
 
     var withoutLocalRelayMessages: WorkspaceSnapshot {
         var result = self
+        result.decisions = nil
         result.messages = messages.mapValues { $0.filter { !$0.isLocalRelayMessage } }
         result.rooms = rooms?.map { room in
             var copy = room
@@ -656,6 +714,7 @@ extension WorkspaceSnapshot {
         accounts = try c.decode([String: SyncRow<SyncedAccount>].self, forKey: .accounts).compactMapValues(valid)
         messages = try lists(.messages, SyncedMessage.self)
         approvals = try lists(.approvals, SyncedApproval.self)
+        decisions = try c.decodeIfPresent([SyncRow<DuoDecision>].self, forKey: .decisions)?.compactMap(valid)
         rooms = try c.decodeIfPresent([SyncRow<SyncedRoom>].self, forKey: .rooms)?.compactMap(valid)
         if let first = warnings.first { syncWarning = "跳过 \(warnings.count) 条异常记录：" + first }
     }
@@ -925,6 +984,7 @@ public struct OfflineSyncInnerPayload: Codable, Sendable {
 }
 
 public struct MobileWsEnvelope: Codable, Sendable {
+    public var decisions: [DuoDecision]? = nil
     public let type: String
     public let snapshot: WorkspaceSnapshot?
     public let botId: String?
@@ -939,4 +999,44 @@ public struct MobileWsEnvelope: Codable, Sendable {
     public let detail: String?
     public let pending: [SyncedApproval]?
     public let capabilities: [String]?
+}
+public struct DuoDecision: Codable, Identifiable, Equatable, Sendable {
+    static func covers(_ cards: [Self]?, _ account: String, _ approval: String) -> Bool {
+        guard !approval.isEmpty else { return false }
+        return cards?.contains { $0.accountId == account && $0.approvalId == approval } == true
+    }
+    static func secureEndpoint(_ origin: String, _ card: Self) -> URL? {
+        guard var url = URLComponents(string: origin), url.scheme == "https", let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              url.path.isEmpty, let path = card.route else { return nil }
+        url.percentEncodedPath = path
+        return url.url
+    }
+    public struct Option: Codable, Identifiable, Equatable, Sendable {
+        public let id, label: String
+        let style, decision, scope, opensUrl, serviceName: String?
+    }
+    public let id, source, accountId, platformId, title, status: String
+    let botId, roomId, approvalId, detail: String?
+    let createdAt: Double
+    let expiresAt: Double?
+    let options: [Option]
+    var isVault: Bool { source == "internal" && id.hasPrefix("credential:") }
+    func pending(at ms: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
+        status == "pending" && (expiresAt.map { $0 > ms } ?? true)
+    }
+    var route: String? {
+        guard !id.isEmpty, id != ".", id != "..", let value = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return nil }
+        return "/api/mobile/v1/decisions/\(value)/decide"
+    }
+    func accepts(_ option: Option) -> Bool {
+        pending() && option.opensUrl == nil && !option.id.isEmpty && options.filter { $0.id == option.id } == [option]
+    }
+}
+struct DuoDecisionResult: Decodable {
+    let ok: Bool
+    let decisionId, optionId, status, code: String?
+    func confirms(_ id: String, _ choice: String) -> Bool {
+        ok && status == "resolved" && decisionId == id && optionId == choice
+    }
 }

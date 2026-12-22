@@ -21,6 +21,9 @@ public enum DesktopBridgeError: LocalizedError {
     }
 }
 
+private final class DecisionNoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
 public actor DesktopBridgeClient {
     /// Sync capabilities advertised to the desktop via the `caps` query param.
     /// `orca-platform-v1`: this build can decode platformId "orca" bots,
@@ -29,7 +32,7 @@ public actor DesktopBridgeClient {
     /// (their closed PlatformId enum would fail snapshot decoding).
     /// `room-create-v1`: this build can create collaboration rooms on a desktop
     /// that echoes the same capability back in `/pair`, `/snapshot`, and WS snapshots.
-    static let syncCapabilities = "orca-platform-v1,room-create-v1"
+    static let syncCapabilities = "orca-platform-v1,room-create-v1,decisions-v1"
     public static let roomCreateCapability = "room-create-v1"
 
     private let session: URLSession
@@ -159,14 +162,16 @@ public actor DesktopBridgeClient {
     }
 
     public func fetchSnapshotState(
-        desktop: PairedDesktopInfo
+        desktop: PairedDesktopInfo, secureReview: Bool = false
     ) async throws -> (snapshot: WorkspaceSnapshot, capabilities: [String]) {
-        guard let url = URL(string: "http://\(desktop.activeHost):\(desktop.port)/api/mobile/v1/snapshot?caps=\(Self.syncCapabilities)") else {
+        let scheme = secureReview ? "https" : "http"
+        guard let url = URL(string: "\(scheme)://\(desktop.activeHost):\(desktop.port)/api/mobile/v1/snapshot?caps=\(Self.syncCapabilities)"),
+              url.host == desktop.activeHost, url.user == nil, url.password == nil, url.port == desktop.port else {
             throw DesktopBridgeError.invalidResponse("Invalid URL")
         }
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         req.setValue("Bearer \(desktop.deviceToken)", forHTTPHeaderField: "Authorization")
-        let (data, resp) = try await session.data(for: req)
+        let (data, resp) = try await session.data(for: req, delegate: DecisionNoRedirect())
         guard let http = resp as? HTTPURLResponse else {
             throw DesktopBridgeError.invalidResponse("No HTTP status")
         }
@@ -303,6 +308,22 @@ public actor DesktopBridgeClient {
         req.httpMethod = "POST"
         req.setValue("Bearer \(desktop.deviceToken)", forHTTPHeaderField: "Authorization")
         _ = try? await session.data(for: req)
+    }
+
+    func submitDecision(_ card: DuoDecision, option: DuoDecision.Option, desktop: PairedDesktopInfo) async throws {
+        guard card.accepts(option),
+              let url = DuoDecision.secureEndpoint("https://\(desktop.activeHost):\(desktop.port)", card),
+              url.host == desktop.activeHost, url.port == desktop.port else { throw DesktopBridgeError.invalidResponse("审批已失效") }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(desktop.deviceToken)", forHTTPHeaderField: "Authorization")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["optionId":option.id,"clientRequestId":UUID().uuidString])
+        let (data, response) = try await session.data(for: req, delegate: DecisionNoRedirect())
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let result = try? JSONDecoder().decode(DuoDecisionResult.self, from: data), result.confirms(card.id,option.id) else {
+            throw DesktopBridgeError.invalidResponse("未获桌面确认，请刷新审批列表。")
+        }
     }
 
     public func decideApproval(

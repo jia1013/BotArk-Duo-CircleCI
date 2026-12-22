@@ -117,6 +117,77 @@ public final class BotArkStore {
 
     // MARK: - Derived Helpers
 
+    private(set) var decidingID: String?
+    private var secureReviewEpoch: UUID?
+    var secureReviewReady: Bool { supportsInbox && secureReviewEpoch == socketEpoch }
+    func checkSecureReview() async {
+        guard supportsInbox, let desktop = pairedDesktop else { return }
+        let epoch = socketEpoch
+        secureReviewEpoch = nil
+        do {
+            let fresh = try await bridge.fetchSnapshotState(desktop: desktop, secureReview: true)
+            guard epoch == socketEpoch, pairedDesktop == desktop, fresh.capabilities.contains("decisions-v1") else { return }
+            secureReviewEpoch = epoch
+            decisionNotice = "HTTPS 复核可用，提交前将再次检查请求。"
+        } catch { if epoch == socketEpoch { decisionNotice = "当前桌面桥接未提供可验证的 HTTPS，请在电脑处理新审批。" } }
+    }
+    var decisionNotice: String?
+    var supportsInbox: Bool { connectionState.isBridgeConnected && desktopCapabilities.contains("decisions-v1") }
+    var inbox: [DuoDecision] {
+        guard supportsInbox else { return [] }
+        var seen = Set<String>()
+        return (snapshot.decisions ?? []).filter { card in
+            guard card.pending(), seen.insert(card.id).inserted else { return false }
+            if !secureReviewReady, let id = card.approvalId,
+               snapshot.approvals[card.accountId]?.contains(where: { $0.id == id && $0.status == "pending" }) == true { return false }
+            return true
+        }
+    }
+    var approvalCount: Int { inbox.count + pendingApprovals.count }
+    func refreshInbox() async {
+        guard let desktop = pairedDesktop, connectionState.isBridgeConnected else { decisionNotice = "请先连接桌面端"; return }
+        let epoch = socketEpoch
+        let old = snapshot.decisions
+        let oldApprovals = snapshot.approvals
+        do {
+            let fresh = try await bridge.fetchSnapshotState(desktop: desktop)
+            guard epoch == socketEpoch, pairedDesktop == desktop, snapshot.decisions == old, snapshot.approvals == oldApprovals else { return }
+            desktopCapabilities = Set(fresh.capabilities)
+            snapshot.decisions = fresh.snapshot.decisions
+            let local = oldApprovals.filter { $0.key.hasPrefix("acc_ios_") }
+            snapshot.approvals = fresh.snapshot.approvals.filter { !$0.key.hasPrefix("acc_ios_") }.merging(local) { _, value in value }
+            decisionNotice = supportsInbox ? "审批已刷新" : "桌面仅提供旧版审批"
+        } catch { if epoch == socketEpoch { decisionNotice = "刷新失败，请检查连接" } }
+    }
+    func submitChoice(_ card: DuoDecision, _ option: DuoDecision.Option) async {
+        guard decidingID == nil, secureReviewReady, let desktop = pairedDesktop,
+              inbox.contains(card), card.accepts(option) else { decisionNotice = "审批已变化，请刷新"; return }
+        let epoch = socketEpoch
+        decidingID = card.id
+        decisionNotice = nil
+        defer { decidingID = nil }
+        guard await duoAuthenticate("确认审批：" + option.label, enrolling: false) else { decisionNotice = "未通过设备验证，未提交"; return }
+        do {
+            guard socketEpoch == epoch, pairedDesktop == desktop, supportsInbox else { return }
+            let fresh: (snapshot: WorkspaceSnapshot, capabilities: [String])
+            do { fresh = try await bridge.fetchSnapshotState(desktop: desktop, secureReview: true) }
+            catch { decisionNotice = "无法通过 HTTPS 复核，未提交。请在电脑处理。"; return }
+            guard socketEpoch == epoch, pairedDesktop == desktop, supportsInbox else { return }
+            guard fresh.capabilities.contains("decisions-v1"),
+                  fresh.snapshot.decisions?.filter({ $0.id == card.id }) == [card],
+                  inbox.contains(card), card.accepts(option) else {
+                decisionNotice = "已过期或内容已变化，未提交。请刷新。"; return
+            }
+            try await bridge.submitDecision(card, option: option, desktop: desktop)
+            guard socketEpoch == epoch, pairedDesktop == desktop else { return }
+            snapshot.decisions?.removeAll { $0 == card }
+            if let id = card.approvalId { snapshot.approvals[card.accountId]?.removeAll { $0.id == id } }
+            decisionNotice = "电脑已确认 · " + option.label
+        } catch {
+            if epoch == socketEpoch { decisionNotice = "结果未确认，请在电脑端核对，勿重复提交。" }
+        }
+    }
+
     public var pendingApprovals: [PendingApprovalItem] {
         var list: [PendingApprovalItem] = []
         for (accountId, items) in snapshot.approvals {
@@ -125,6 +196,7 @@ public final class BotArkStore {
             let platform = bot?.platformId ?? acc?.platformId ?? .metaMuse
             let name = bot?.name ?? acc?.displayName ?? platform.displayName
             for apr in items where apr.status == "pending" {
+                if !accountId.hasPrefix("acc_ios_"), secureReviewReady, DuoDecision.covers(snapshot.decisions, accountId, apr.id) { continue }
                 list.append(PendingApprovalItem(accountId: accountId, botName: name, platformId: platform, approval: apr))
             }
         }
@@ -553,7 +625,7 @@ public final class BotArkStore {
                                 guard self?.directCredential(for: bot) == cred else { return }
                                 self?.snapshot.approvals[bot.activeAccountId] = approvals
                                 if let first = approvals.first {
-                                    self?.postLocalNotification(title: String.localizedStringWithFormat(String(localized: "%@ Needs Approval"), bot.name), body: first.title)
+                                    self?.postLocalNotification(title: String.localizedStringWithFormat(String(localized: "%@ Needs Approval"), bot.name), body: "请打开审批中心核对请求。")
                                 }
                             }
                         }
@@ -903,7 +975,7 @@ public final class BotArkStore {
                 appendOrUpdateMessage(botId: botId, message: msg)
                 saveCacheToDisk()
                 if !msg.isUser, let botName = snapshot.bots.first(where: { $0.id == botId })?.name {
-                    postLocalNotification(title: botName, body: String(msg.text.prefix(120)))
+                    postLocalNotification(title: botName, body: "收到新回复", category: "chat")
                 }
             }
         case "typing":
@@ -916,12 +988,17 @@ public final class BotArkStore {
                 acc.statusDetail = env.detail
                 snapshot.accounts[accountId] = acc
             }
+        case "decisions":
+            if desktopCapabilities.contains("decisions-v1"), let decisions = env.decisions {
+                announceNewDecisions(decisions)
+                snapshot.decisions = decisions
+            }
         case "approvals":
             if let accountId = env.accountId, let pending = env.pending {
                 snapshot.approvals[accountId] = pending
                 if let first = pending.first {
                     let botName = snapshot.bots.first { $0.activeAccountId == accountId }?.name ?? "BotArk"
-                    postLocalNotification(title: String.localizedStringWithFormat(String(localized: "%@ Needs Security Approval"), botName), body: first.title)
+                    postLocalNotification(title: String.localizedStringWithFormat(String(localized: "%@ Needs Security Approval"), botName), body: "请打开审批中心核对请求。")
                 }
             }
         default:
@@ -931,7 +1008,25 @@ public final class BotArkStore {
 
     // MARK: - Local Cache & Notifications
 
+    private func announceNewDecisions(_ cards: [DuoDecision]) {
+        let known = Set((snapshot.decisions ?? []).map(\.id))
+        if supportsInbox && cards.contains(where: { $0.pending() && !known.contains($0.id) }) {
+            postLocalNotification(title: "BotArk · 待审批", body: "请打开审批中心核对请求。")
+        }
+    }
+
     private func applySnapshot(_ incoming: WorkspaceSnapshot) {
+        if let cards = incoming.decisions { announceNewDecisions(cards) }
+        if connectionState.isBridgeConnected, let previous = snapshot.rooms {
+            for room in incoming.rooms ?? [] {
+                guard let prior = previous.first(where: { $0.id == room.id }) else { continue }
+                if let error = room.error, !error.isEmpty, error != prior.error {
+                    postLocalNotification(title:"BotArk", body:"协作房间出现错误",category:"room")
+                } else if room.isFinal && !prior.isFinal {
+                    postLocalNotification(title:"BotArk", body:"协作房间已有结论",category:"room")
+                }
+            }
+        }
         syncNotice = incoming.syncWarning
         if let warning = syncNotice { trace(warning) }
         let localOnlyBots = snapshot.bots.filter { bot in
@@ -1003,9 +1098,10 @@ public final class BotArkStore {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
-    private func postLocalNotification(title: String, body: String) {
+    private func postLocalNotification(title: String, body: String, category: String = "approval") {
+        guard UserDefaults.standard.object(forKey:"duo.notify." + category) as? Bool != false else { return }
         let content = UNMutableNotificationContent()
-        content.title = title
+        content.title = category == "room" ? "BotArk · 协作房间" : (category == "chat" ? "BotArk · 消息" : "BotArk · 审批")
         content.body = body
         content.sound = .default
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)

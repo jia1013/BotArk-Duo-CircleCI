@@ -159,7 +159,7 @@ struct RootTabView: View {
             chats.tabItem { label(.chats) }.tag(BotArkTab.chats)
             rooms.tabItem { label(.rooms) }.tag(BotArkTab.rooms)
             ApprovalsView(store: store)
-                .tabItem { label(.approvals) }.badge(store.pendingApprovals.count)
+                .tabItem { label(.approvals) }.badge(store.approvalCount)
                 .tag(BotArkTab.approvals)
             SyncSettingsView(store: store, showQRScanner: $showQRScanner, showAddHermes: $showAddHermes)
                 .tabItem { label(.sync) }.tag(BotArkTab.sync)

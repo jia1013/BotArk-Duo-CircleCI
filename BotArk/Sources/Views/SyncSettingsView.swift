@@ -1,6 +1,68 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct DuoPortalButton: View {
+    @Environment(\.openURL) private var openURL
+    @State private var sheet = false
+    @State private var route = DuoLinks.Route.lan
+    @State private var drafts: [DuoLinks.Route:String] = [:]
+    @State private var note = ""
+    private var current: String { drafts[route] ?? "" }
+    var body: some View {
+        Button {
+            let links = DuoLinks()
+            for key in DuoLinks.Route.allCases { drafts[key] = links.address(key) }
+            route = links.last; note = ""; sheet = true
+        } label: {
+            Label("DS Bot 安全卡片", systemImage: "lock.rectangle")
+        }.sheet(isPresented: $sheet) {
+            NavigationStack {
+                Form {
+                    Section("飞牛桌面地址") {
+                        Picker("连接方式",selection:$route) {
+                            ForEach(DuoLinks.Route.allCases) { key in Text(key.title).tag(key) }
+                        }.pickerStyle(.segmented).onChange(of: route) { _,_ in note = "" }
+                        TextField(route == .https ? "https://你的域名" : "http://IP:5666", text:Binding(get:{current},set:{ drafts[route] = $0; note = "" }))
+                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        if let url = route.resolve(current) {
+                            Text(url.absoluteString).font(.footnote)
+                            if route != .https { Text(route == .tail ? "请先连接 Tailscale 并确认设备。HTTP 本身不验证身份。" : "仅在可信家庭网络使用。敏感操作优先选择 HTTPS。").foregroundStyle(.orange) }
+                            Button("保存此地址") { if DuoLinks().save(current,route) { note = "已保存：" + route.title } }
+                            Button("在系统浏览器打开飞牛桌面") {
+                                let selected = route
+                                guard DuoLinks().save(current,selected) else { return }
+                                openURL(url) { accepted in if route == selected {note = accepted ? "" : "无法打开，请检查浏览器。"} }
+                            }
+                        } else if !current.isEmpty { Text("请核对连接方式和地址，不要填写路径、密码或登录参数。").font(.footnote) }
+                        if !note.isEmpty {Text(note).font(.caption)}
+                        Button("忘记此地址",role:.destructive) {DuoLinks().forget(route);drafts[route] = ""; note = ""}
+                    }
+                    Text("在飞牛中打开 DS Bot，核对原会话和用途后，只在原客户端的安全卡片填写。此入口不读取密码，不同步卡片，也不打开机器人消息里的链接。")
+                }.navigationTitle("DS Bot 安全卡片").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement:.cancellationAction) { Button("完成") { sheet = false } } }
+            }
+        }
+    }
+}
+private struct DuoCompanionSettings: View {
+    @AppStorage("duo.notify.room") private var room = true
+    @AppStorage("duo.notify.chat") private var chat = true
+    @AppStorage("duo.notify.approval") private var approval = true
+    var body: some View {
+        GroupBox("Duo · 0.24") {
+            VStack(alignment:.leading,spacing:12) {
+                DuoPortalButton()
+                Divider()
+                Toggle("新回复",isOn:$chat)
+                Toggle("审批提醒",isOn:$approval)
+                Toggle("房间结论和错误",isOn:$room)
+                Text("仅在手机收到同步事件时通知，不显示消息正文或审批详情。系统通知须在 iOS 设置中允许。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.padding(.top,8)
+        }
+    }
+}
+
 private struct DuoHermesRemoval: View {
     let store: BotArkStore
     let credential: DirectHermesCredential
@@ -68,6 +130,7 @@ struct SyncSettingsView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     obsidianBridgeHeroCard
                     DuoLockToggle()
+                    DuoCompanionSettings()
                     offlineBundleCard
                     directHermesCard
                     footerActions

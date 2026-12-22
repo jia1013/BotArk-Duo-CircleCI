@@ -89,6 +89,7 @@ struct ChatView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
+                            ShareLink(item: item.url) { Label("保存或分享视频", systemImage:"square.and.arrow.up") }
                             Button(String(localized: "Done")) { previewVideoItem = nil }
                         }
                     }
@@ -127,6 +128,11 @@ struct ChatView: View {
             .padding(.vertical, 3)
             .background(ArkTheme.canvas)
 
+            if let card = store.inbox.first(where: { $0.botId == bot.id && $0.accountId == bot.activeAccountId }) {
+                DisclosureGroup("待审批 · " + card.title) {
+                    ScrollView { DuoDecisionCard(store: store, card: card) }.frame(maxHeight: 210)
+                }.padding(.horizontal)
+            }
             // Floating editorial approval card(s)
             if !botApprovals.isEmpty {
                 VStack(spacing: 6) {
@@ -341,6 +347,9 @@ struct ChatView: View {
         }
         .background(ArkTheme.canvas.ignoresSafeArea())
         .toolbar {
+            if bot.platformId == .dsBot {
+                ToolbarItem(placement: .primaryAction) { DuoPortalButton() }
+            }
             if bot.platformId.supportsQuickNewSession {
                 ToolbarItem(placement: .primaryAction) {
                     Button { store.startNewSession(for: bot) } label: {
@@ -434,7 +443,7 @@ struct ChatView: View {
         let hash = UInt(bitPattern: part.path.hashValue)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("botark_vid_\(hash).\(ext)")
         if !FileManager.default.fileExists(atPath: url.path) {
-            try? data.write(to: url, options: .atomic)
+            do { try data.write(to: url, options: [.atomic, .completeFileProtection]) } catch { return nil }
         }
         return url
     }
