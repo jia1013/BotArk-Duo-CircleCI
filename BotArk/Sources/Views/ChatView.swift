@@ -89,6 +89,7 @@ struct ChatView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
+                            ShareLink(item: item.url) { Label("保存或分享视频", systemImage:"square.and.arrow.up") }
                             Button(String(localized: "Done")) { previewVideoItem = nil }
                         }
                     }
@@ -99,7 +100,7 @@ struct ChatView: View {
     private func studioCanvas(for bot: SyncedBot) -> some View {
         let isTyping = store.typingByBotId[bot.id] == true
         let canSend = store.canSend(to: bot)
-        let canAttach = store.connectionState.isBridgeConnected
+        let canAttach = !bot.isPhoneHermes && store.connectionState.isBridgeConnected
 
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -127,6 +128,11 @@ struct ChatView: View {
             .padding(.vertical, 3)
             .background(ArkTheme.canvas)
 
+            if let card = store.inbox.first(where: { $0.botId == bot.id && $0.accountId == bot.activeAccountId }) {
+                DisclosureGroup("待审批 · " + card.title) {
+                    ScrollView { DuoDecisionCard(store: store, card: card) }.frame(maxHeight: 210)
+                }.padding(.horizontal)
+            }
             // Floating editorial approval card(s)
             if !botApprovals.isEmpty {
                 VStack(spacing: 6) {
@@ -157,6 +163,7 @@ struct ChatView: View {
                             ForEach(messages) { message in
                                 MessageBubbleRow(
                                     message: message,
+                                    botName: bot.name,
                                     platform: bot.platformId,
                                     onOpenImage: { img in
                                         previewImageItem = PreviewableImageItem(image: img)
@@ -343,6 +350,9 @@ struct ChatView: View {
         }
         .background(ArkTheme.canvas.ignoresSafeArea())
         .toolbar {
+            if bot.platformId == .dsBot {
+                ToolbarItem(placement: .primaryAction) { DuoPortalButton() }
+            }
             if bot.platformId.supportsQuickNewSession {
                 ToolbarItem(placement: .primaryAction) {
                     Button { store.startNewSession(for: bot) } label: {
@@ -350,7 +360,7 @@ struct ChatView: View {
                     }.disabled(!canSend)
                 }
             }
-            ToolbarItem(placement: .primaryAction) { DuoReadingMenu() }
+            ToolbarItem(placement: .primaryAction) { DuoReadingMenu(draft: $draft) }
         }
     }
 
@@ -436,12 +446,13 @@ struct ChatView: View {
         let hash = UInt(bitPattern: part.path.hashValue)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("botark_vid_\(hash).\(ext)")
         if !FileManager.default.fileExists(atPath: url.path) {
-            try? data.write(to: url, options: .atomic)
+            do { try data.write(to: url, options: [.atomic, .completeFileProtection]) } catch { return nil }
         }
         return url
     }
 
     private func shortTransportLabel(for bot: SyncedBot) -> String {
+        if bot.isPhoneHermes { return store.transportSummary(for: bot) }
         if case .connected(let host, _) = store.connectionState {
             return String.localizedStringWithFormat(String(localized: "%@ · Desktop Bridge"), host)
         }
@@ -516,6 +527,7 @@ private struct PendingAttachmentChipView: View {
 
 private struct MessageBubbleRow: View {
     let message: SyncedMessage
+    let botName: String
     let platform: PlatformId
     let onOpenImage: (UIImage) -> Void
     let onOpenVideo: (SyncedMediaPart) -> Void
@@ -600,7 +612,7 @@ private struct MessageBubbleRow: View {
                         topTrailingRadius: 18,
                         style: .continuous
                     )
-                    DuoReadableText(raw: message.text, outgoing: message.isUser)
+                    DuoReadableText(raw: message.text, outgoing: message.isUser) { DuoFavoritesStore.save(text: message.text, botName: botName) }
                         .padding(.horizontal, 13)
                         .padding(.vertical, 10)
                         .background(message.isUser ? ArkTheme.ink : ArkTheme.surface, in: bubbleShape)
@@ -628,9 +640,11 @@ private struct MessageBubbleRow: View {
 }
 
 struct DuoReadingMenu: View {
+    @Binding var draft: String
     @AppStorage("duo.textSize") private var size = 16
     var body: some View {
         Menu {
+            Button { draft += (draft.isEmpty ? "" : "\n") + "请先总结结论，再列出下一步。" } label: { Label("插入总结提示", systemImage: "text.badge.plus") }
             Picker("消息字号", selection: $size) {
                 ForEach([14, 16, 18, 20, 24], id: \.self) { number in
                     Text("\(number) pt").tag(number)
@@ -679,11 +693,29 @@ struct DuoScrollTracking: ViewModifier {
     }
 }
 
+private struct DuoForwardKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Void)? = nil
+}
+extension EnvironmentValues {
+    var duoForward: ((String) -> Void)? {
+        get { self[DuoForwardKey.self] }
+        set { self[DuoForwardKey.self] = newValue }
+    }
+}
+
 struct DuoReadableText: View {
+    @Environment(\.duoForward) private var duoForward
     let raw: String
     let outgoing: Bool
     @AppStorage("duo.textSize") private var size = 16
     @State private var selecting = false
+    let onFavorite: (() -> Void)?
+
+    init(raw: String, outgoing: Bool, onFavorite: (() -> Void)? = nil) {
+        self.raw = raw
+        self.outgoing = outgoing
+        self.onFavorite = onFavorite
+    }
 
     private var rendered: AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
@@ -697,6 +729,10 @@ struct DuoReadableText: View {
             .foregroundStyle(outgoing ? ArkTheme.onInk : Color.primary)
             .fixedSize(horizontal: false, vertical: true)
             .contextMenu {
+                if let duoForward, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button { duoForward(raw) } label: { Label("转发到聊天或协作群", systemImage: "arrowshape.turn.up.right") }
+                }
+                if let onFavorite { Button { onFavorite() } label: { Label("收藏回答", systemImage: "star") } }
                 Button { selecting = true } label: { Label("选择部分文字", systemImage: "text.cursor") }
                 Button { UIPasteboard.general.string = String(rendered.characters) } label: {
                     Label("复制正文", systemImage: "doc.on.doc")
