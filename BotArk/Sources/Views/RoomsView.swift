@@ -454,26 +454,14 @@ struct RoomChatView: View {
                             .padding(.horizontal, 6)
                             .id("room-typing")
                         }
+                        DuoTimelineEnd()
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
+                    .background(DuoTailGeometry())
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .modifier(DuoScrollTracking(follow: $followsLatest))
-                .overlay(alignment: .bottomTrailing) {
-                    if !followsLatest {
-                        Button {
-                            followsLatest = true
-                            scrollToBottom(proxy: proxy, room: room)
-                        } label: {
-                            Image(systemName: "arrow.down").frame(width: 44, height: 44)
-                                .background(.regularMaterial, in: Circle())
-                        }.accessibilityLabel("回到最新消息").padding(12)
-                    }
-                }
-                .onChange(of: room.messages.last?.id) { _, _ in scrollToBottom(proxy: proxy, room: room) }
-                .onChange(of: room.liveReply?.text) { _, _ in scrollToBottom(proxy: proxy, room: room) }
-                .onAppear { scrollToBottom(proxy: proxy, room: room) }
+                .modifier(DuoScrollTracking(follow: $followsLatest, proxy: proxy))
             }
 
             if let sendError, !sendError.isEmpty {
@@ -539,14 +527,15 @@ struct RoomChatView: View {
                 .padding(.vertical, 4)
                 .accessibilityLabel(String(localized: "Mention Member"))
 
-                TextField(
-                    canSend ? String(localized: "Message room · @ to mention…") : String(localized: "Offline · Read Only"),
-                    text: $draft,
-                    axis: .vertical
-                )
-                .font(ArkFont.regular(14))
-                .lineLimit(1...5)
-                .disabled(!canSend)
+                let prompt = canSend ? String(localized: "Message room · @ to mention…") : String(localized: "Offline · Read Only")
+                DuoComposerTextView(placeholder: prompt, text: $draft, editable: canSend)
+                    .frame(minWidth: 44, maxWidth: .infinity)
+                    .overlay(alignment: .topLeading) {
+                        if draft.isEmpty {
+                            Text(prompt).font(ArkFont.regular(14)).foregroundStyle(.tertiary)
+                                .lineLimit(1).padding(.top, 2).allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                 .padding(.horizontal, 4)
                 .padding(.vertical, 9)
 
@@ -658,16 +647,7 @@ struct RoomChatView: View {
         return String.localizedStringWithFormat(String(localized: "Offline · %lld members"), room.members.count)
     }
 
-    private func scrollToBottom(proxy: ScrollViewProxy, room: SyncedRoom) {
-        guard followsLatest else { return }
-        withAnimation(.easeOut(duration: 0.18)) {
-            if room.running {
-                proxy.scrollTo(room.liveReply != nil ? "live-reply" : "room-typing", anchor: .bottom)
-            } else if let lastId = room.messages.last?.id {
-                proxy.scrollTo(lastId, anchor: .bottom)
-            }
-        }
-    }
+
 }
 
 struct RoomAvatarCluster: View {

@@ -28,7 +28,6 @@ struct ChatView: View {
     @State private var attachError: String?
     @State private var previewImageItem: PreviewableImageItem?
     @State private var previewVideoItem: PreviewableVideoItem?
-    @FocusState private var composerFocused: Bool
 
     private var bot: SyncedBot? {
         store.snapshot.bots.first { $0.id == botId }
@@ -187,41 +186,14 @@ struct ChatView: View {
                             }
                             .id("typing-indicator")
                         }
+                        DuoTimelineEnd()
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
+                    .background(DuoTailGeometry())
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .modifier(DuoScrollTracking(follow: $followsLatest))
-                .overlay(alignment: .bottomTrailing) {
-                    if !followsLatest {
-                        Button {
-                            followsLatest = true
-                            // Retry after SwiftUI clears the scroll-tracking interaction state.
-                            DispatchQueue.main.async {
-                                scrollToBottom(proxy: proxy, isTyping: isTyping)
-                            }
-                        } label: {
-                            Image(systemName: "arrow.down").frame(width: 44, height: 44)
-                                .background(.regularMaterial, in: Circle())
-                        }.accessibilityLabel("回到最新消息").padding(12)
-                    }
-                }
-                .onChange(of: messages.last?.id) { _, _ in
-                    scrollToBottom(proxy: proxy, isTyping: isTyping)
-                }
-                .onChange(of: messages.last?.text) { _, _ in
-                    scrollToBottom(proxy: proxy, isTyping: isTyping)
-                }
-                .onChange(of: messages.last?.media?.count) { _, _ in
-                    scrollToBottom(proxy: proxy, isTyping: isTyping)
-                }
-                .onChange(of: isTyping) { _, newVal in
-                    if newVal { scrollToBottom(proxy: proxy, isTyping: true) }
-                }
-                .onAppear {
-                    scrollToBottom(proxy: proxy, isTyping: isTyping)
-                }
+                .modifier(DuoScrollTracking(follow: $followsLatest, proxy: proxy))
             }
 
             if let attachError, !attachError.isEmpty {
@@ -291,15 +263,15 @@ struct ChatView: View {
                     .padding(.vertical, 4)
                 }
 
-                TextField(
-                    canSend ? String.localizedStringWithFormat(String(localized: "Message %@…"), bot.name) : String(localized: "Offline · Read Only"),
-                    text: $draft,
-                    axis: .vertical
-                )
-                .font(ArkFont.regular(14))
-                .lineLimit(1...5)
-                .focused($composerFocused)
-                .disabled(!canSend)
+                let prompt = canSend ? String.localizedStringWithFormat(String(localized: "Message %@…"), bot.name) : String(localized: "Offline · Read Only")
+                DuoComposerTextView(placeholder: prompt, text: $draft, editable: canSend)
+                    .frame(minWidth: 44, maxWidth: .infinity)
+                    .overlay(alignment: .topLeading) {
+                        if draft.isEmpty {
+                            Text(prompt).font(ArkFont.regular(14)).foregroundStyle(.tertiary)
+                                .lineLimit(1).padding(.top, 2).allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                 .padding(.horizontal, 4)
                 .padding(.vertical, 9)
 
@@ -464,21 +436,7 @@ struct ChatView: View {
         return String(localized: "Offline")
     }
 
-    private func scrollToBottom(proxy: ScrollViewProxy, isTyping: Bool) {
-        guard followsLatest else { return }
-        // Defer until LazyVStack has laid out its target. On first presentation
-        // the last row may not exist in the scroll view's layout yet.
-        DispatchQueue.main.async {
-            guard followsLatest else { return }
-            withAnimation(.easeOut(duration: 0.18)) {
-                if isTyping {
-                    proxy.scrollTo("typing-indicator", anchor: .bottom)
-                } else if let lastId = messages.last?.id {
-                    proxy.scrollTo(lastId, anchor: .bottom)
-                }
-            }
-        }
-    }
+
 }
 
 private struct PendingAttachmentChipView: View {
@@ -641,6 +599,70 @@ private struct MessageBubbleRow: View {
 
 }
 
+// A real UITextView owns the IME document, selection, and bulk deletes.
+// Never infer a clear from a rapid sequence of normal backspaces.
+struct DuoComposerTextView: UIViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+    let editable: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator($text) }
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.backgroundColor = .clear
+        view.font = .systemFont(ofSize: 15)
+        view.textColor = .label
+        view.textContainerInset = UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
+        view.textContainer.lineFragmentPadding = 0
+        view.isScrollEnabled = true
+        view.alwaysBounceVertical = false
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.delegate = context.coordinator
+        return view
+    }
+    func updateUIView(_ view: UITextView, context: Context) {
+        let sync = context.coordinator
+        sync.binding = $text
+        if view.isEditable != editable { view.isEditable = editable }
+        view.accessibilityLabel = placeholder
+        // UIKit may already be composing the next syllable when SwiftUI echoes our write.
+        let draft = text
+        guard draft != sync.lastPublished else { return }
+        sync.applying = true
+        defer { sync.applying = false }
+        sync.lastPublished = draft
+        if view.markedTextRange != nil { view.unmarkText() }
+        view.text = draft
+        let caret = NSRange(location: draft.utf16.count, length: 0)
+        view.selectedRange = caret
+        if draft.isEmpty { view.setContentOffset(.zero, animated: false) }
+        else if view.isFirstResponder { view.scrollRangeToVisible(caret) }
+        view.invalidateIntrinsicContentSize()
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let w = proposal.width, w.isFinite, w > 0 else { return nil }
+        let line = ceil(uiView.font?.lineHeight ?? 18)
+        let height = uiView.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height
+        return CGSize(width: w, height: min(5 * line + 4, max(line + 4, ceil(height))))
+    }
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var binding: Binding<String>
+        var lastPublished = "" // A newly created UITextView starts empty.
+        var applying = false
+        init(_ binding: Binding<String>) { self.binding = binding }
+        func textViewDidChange(_ textView: UITextView) {
+            // Don't undo a send/clear waiting for its updateUIView pass.
+            guard !applying, binding.wrappedValue == lastPublished else { return }
+            let next = textView.text ?? ""
+            if next != lastPublished {
+                lastPublished = next
+                binding.wrappedValue = next
+            }
+            textView.invalidateIntrinsicContentSize()
+        }
+    }
+}
+
 struct DuoDraftControl: View {
     @Binding var draft: String
     @State private var cleared: String?
@@ -696,31 +718,156 @@ struct DuoComposerSurface: ViewModifier {
     }
 }
 
+// BEGIN DuoTailPolicy
+struct DuoTailPolicy {
+    static let tolerance: CGFloat = 12
+    private(set) var near = true
+    private(set) var manual = false
+    var needsButton: Bool { !near || manual }
+    mutating func jump() { manual = false }
+    mutating func drag() { manual = true }
+    // A changed gap cancels the pending return while a fling is still moving.
+    func pendingReturn(gap: CGFloat, dragging: Bool) -> CGFloat? {
+        manual && !dragging && gap <= Self.tolerance ? gap : nil
+    }
+    mutating func measure(gap: CGFloat, dragging: Bool) {
+        near = gap <= Self.tolerance
+        if dragging { manual = true }
+        else if near { manual = false }
+    }
+    var allowed: Bool { !manual }
+}
+// END DuoTailPolicy
+
+private enum DuoEndID: Hashable { case tail, viewport }
+private struct DuoTailUpdate: PreferenceKey {
+    static var defaultValue: CGRect? { nil }
+    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) { value = nextValue() ?? value }
+}
+struct DuoTailGeometry: View {
+    var body: some View {
+        if #unavailable(iOS 18.0) {
+            GeometryReader { geo in
+                Color.clear.preference(key: DuoTailUpdate.self, value: geo.frame(in: .named(DuoEndID.viewport)))
+            }
+        }
+    }
+}
+struct DuoTimelineEnd: View {
+    var body: some View { Color.clear.frame(height: 1).id(DuoEndID.tail).accessibilityHidden(true) }
+}
+
+private struct DuoViewport: Equatable {
+    let height: CGFloat
+    let width: CGFloat
+    let content: CGFloat
+    let near: Bool
+}
+
 struct DuoScrollTracking: ViewModifier {
     @Binding var follow: Bool
-    @State private var scrolling = false
-    @ViewBuilder func body(content: Content) -> some View {
+    let proxy: ScrollViewProxy
+    @State private var policy = DuoTailPolicy()
+    @State private var dragging = false
+    @GestureState private var legacyDrag = false
+    @State private var request = 0
+    @State private var visible = false
+
+    private func scheduleTail(force: Bool = false) {
+        if force {
+            dragging = false
+            policy.jump()
+            follow = true
+        }
+        guard visible, follow, policy.allowed, !dragging else { return }
+        request &+= 1
+    }
+    private func moved() {
+        dragging = true
+        policy.drag()
+        follow = false
+    }
+    private func measure(_ gap: CGFloat) {
+        policy.measure(gap: gap, dragging: dragging)
+        if policy.near && !dragging { follow = true }
+    }
+    @ViewBuilder private func observed(_ content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.onScrollPhaseChange { _, phase, context in
-                if phase == .interacting || phase == .decelerating {
-                    scrolling = true
-                    follow = false
-                } else if phase == .idle && scrolling {
-                    scrolling = false
-                    let g = context.geometry
-                    follow = g.visibleRect.maxY >= g.contentSize.height - 36
+                if phase == .interacting { moved() }
+                if phase == .idle && dragging {
+                    dragging = false
+                    measure(context.geometry.contentSize.height - context.geometry.visibleRect.maxY)
                 }
             }
-            .onScrollGeometryChange(for: Bool.self) { g in
-                g.visibleRect.maxY >= g.contentSize.height - 36
-            } action: { _, atBottom in
-                if atBottom && !scrolling { follow = true }
+            .onScrollGeometryChange(for: DuoViewport.self) { g in
+                DuoViewport(height: g.containerSize.height, width: g.containerSize.width,
+                            content: g.contentSize.height, near: g.contentSize.height - g.visibleRect.maxY <= DuoTailPolicy.tolerance)
+            } action: { old, new in
+                measure(new.near ? 0 : 13)
+                if !new.near && (old.height != new.height || old.width != new.width || old.content != new.content || old.near) {
+                    scheduleTail()
+                }
             }
         } else {
-            content.simultaneousGesture(DragGesture(minimumDistance: 15).onEnded { drag in
-                if drag.translation.height > 15 { follow = false }
-            })
+            content
+                .coordinateSpace(name: DuoEndID.viewport)
+                .simultaneousGesture(DragGesture(minimumDistance: 12).updating($legacyDrag) { _, active, _ in
+                    active = true
+                })
+                .onChange(of: legacyDrag) { _, active in
+                    if active { moved() } else { dragging = false }
+                }
+                .backgroundPreferenceValue(DuoTailUpdate.self) { frame in
+                    if let frame {
+                        GeometryReader { viewport in
+                            let gap = frame.maxY - viewport.size.height
+                            let pendingGap = policy.pendingReturn(gap: gap, dragging: dragging)
+                            Color.clear
+                                .onChange(of: frame.height) { _, _ in scheduleTail() }
+                                .onChange(of: gap <= DuoTailPolicy.tolerance, initial: true) { _, near in
+                                    if !near || !policy.manual { measure(gap) }
+                                }
+                                // Finger-up isn't idle on iOS 17. Wait for a stable bottom
+                                // position, without issuing a scroll during deceleration.
+                                .task(id: pendingGap) {
+                                    guard let pendingGap else { return }
+                                    try? await Task.sleep(nanoseconds: 120_000_000)
+                                    guard !Task.isCancelled, !dragging, policy.manual else { return }
+                                    measure(pendingGap)
+                                }
+                        }
+                    }
+                }
         }
+    }
+    func body(content: Content) -> some View {
+        observed(content)
+            .background(GeometryReader { geo in
+                Color.clear.onChange(of: geo.size) { _, _ in scheduleTail() }
+            })
+            .overlay(alignment: .bottomTrailing) {
+                if policy.needsButton || !follow {
+                    Button { scheduleTail(force: true) } label: {
+                        Image(systemName: "arrow.down").frame(width: 44, height: 44)
+                            .background(.regularMaterial, in: Circle())
+                    }.accessibilityLabel("回到最新消息").padding(12)
+                }
+            }
+            .onAppear { visible = true; scheduleTail() }
+            .onDisappear { visible = false }
+            .onChange(of: follow) { _, new in if new && policy.manual { scheduleTail(force: true) } }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in scheduleTail() }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in scheduleTail() }
+            .task(id: request) {
+                guard request != 0 else { return }
+                await Task.yield()
+                for delay in [0, 90] {
+                    if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000) }
+                    guard !Task.isCancelled, visible, follow, policy.allowed, !dragging else { return }
+                    proxy.scrollTo(DuoEndID.tail, anchor: .bottom)
+                }
+            }
     }
 }
 
