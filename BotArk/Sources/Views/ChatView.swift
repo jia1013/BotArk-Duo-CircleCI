@@ -303,6 +303,8 @@ struct ChatView: View {
                 .padding(.horizontal, 4)
                 .padding(.vertical, 9)
 
+                DuoDraftControl(draft: $draft)
+
                 if isTyping {
                     Button {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -637,6 +639,35 @@ private struct MessageBubbleRow: View {
         }
     }
 
+}
+
+struct DuoDraftControl: View {
+    @Binding var draft: String
+    @State private var cleared: String?
+
+    var body: some View {
+        Group {
+            if !draft.isEmpty {
+                Button {
+                    cleared = draft
+                    draft = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").frame(width: 40, height: 40)
+                }.accessibilityLabel("清空草稿文字")
+            } else if let previous = cleared {
+                Button {
+                    guard draft.isEmpty else { return }
+                    draft = previous
+                    cleared = nil
+                } label: {
+                    Image(systemName: "arrow.uturn.backward").frame(width: 40, height: 40)
+                }.accessibilityLabel("撤销清空")
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .onChange(of: draft) { _, value in if !value.isEmpty { cleared = nil } }
+    }
 }
 
 struct DuoReadingMenu: View {

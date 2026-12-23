@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 enum RoomMentionAutocomplete {
     static func activeQuery(in text: String) -> String? {
@@ -198,7 +199,8 @@ struct RoomsView: View {
     private func roomCard(_ room: SyncedRoom) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .top, spacing: 11) {
-                RoomAvatarCluster(members: room.members, size: 32)
+                DuoRoomIcon(room: room, key: store.roomKey(room.id), size: 32)
+                    .overlay(alignment: .topTrailing) { DuoUnread(room: room, key: store.roomKey(room.id)) }
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
@@ -353,12 +355,13 @@ struct RoomChatView: View {
 
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
-
+                DuoRoomIcon(room: room, key: store.roomKey(room.id), size: 27)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(room.title)
                         .font(ArkFont.semibold(14.5))
                         .lineLimit(1)
                     Text(headerSubtitle(for: room))
+                        .modifier(DuoReadMarker(room: room, key: store.roomKey(room.id), following: followsLatest))
                         .font(ArkFont.medium(10.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -391,6 +394,8 @@ struct RoomChatView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
+                    DuoRoomTools(store: store, room: room, key: store.roomKey(room.id), draft: $draft)
+                        .id(store.roomKey(room.id))
                     ForEach(room.members) { member in
                         Button {
                             draft = RoomMentionAutocomplete.insertingMention(member: member, into: draft)
@@ -482,6 +487,10 @@ struct RoomChatView: View {
                 .padding(.vertical, 2)
             }
 
+            if !room.canStartBrief || store.isSubmitting(room.id) {
+                Text("本轮处理中，可先写草稿，结束后再发送。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if !mentionSuggestions.isEmpty && canSend {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -541,18 +550,22 @@ struct RoomChatView: View {
                 .padding(.horizontal, 4)
                 .padding(.vertical, 9)
 
-                let ready = canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                DuoDraftControl(draft: $draft)
+
+                let ready = canSend && room.canStartBrief && !store.isSubmitting(room.id)
+                    && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button {
                     let textToSend = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !textToSend.isEmpty else { return }
+                    guard ready, !textToSend.isEmpty else { return }
+                    let original = draft
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     followsLatest = true
                     draft = ""
                     sendError = nil
                     Task {
-                        await store.sendRoomMessage(roomId: room.id, text: textToSend)
-                        if let err = store.lastError {
-                            sendError = err
+                        if let issue = await store.sendRoomMessage(roomId: room.id, text: textToSend) {
+                            if draft.isEmpty { draft = original }
+                            sendError = issue
                         }
                     }
                 } label: {
@@ -620,6 +633,8 @@ struct RoomChatView: View {
 
             if showTasks && !room.tasks.isEmpty {
                 Divider().overlay(ArkTheme.hairline)
+                Text("累计任务 · 最近 8 条以内，含之前的提问")
+                    .font(.caption2).foregroundStyle(.secondary)
                 ForEach(room.tasks.suffix(8)) { task in
                     RoomTaskRow(task: task)
                 }
@@ -781,7 +796,7 @@ struct RoomTaskProgressBar: View {
             }
             .frame(height: 4)
 
-            Text(String.localizedStringWithFormat(String(localized: "%lld open · %lld done"), counts.open, counts.done))
+            Text(counts.summaryText)
                 .font(ArkFont.mono(9.5))
                 .foregroundStyle(.tertiary)
                 .fixedSize()
@@ -1182,6 +1197,8 @@ struct CreateRoomSheet: View {
                                     .foregroundStyle(.secondary)
                             }
 
+                            Text("群聊由电脑调度。手机直连的 Hermes 请先在电脑端接入并上线；已有群请在电脑端添加成员。")
+                                .font(.caption).foregroundStyle(.secondary)
                             if eligibleBots.isEmpty {
                                 Text(String(localized: "No connected room-eligible desktop bots found. Connect at least two bots in BotArk Desktop (Orca bots are 1-1 only)."))
                                     .font(ArkFont.regular(12.5))
@@ -1334,5 +1351,132 @@ struct CreateRoomSheet: View {
             }
         }
         .presentationDetents([.large])
+    }
+}
+
+private struct DuoRoomIcon: View {
+    let room: SyncedRoom
+    let key: String
+    let size: CGFloat
+    @AppStorage("duo.room.icons") private var icons = Data()
+    var body: some View {
+        if let symbol = DuoRoomTools.symbols(icons)[key] {
+            Text(verbatim: symbol).font(.system(size: size * 0.75)).frame(width: size, height: size)
+                .background(.thinMaterial, in: Circle())
+        } else { RoomAvatarCluster(members: room.members, size: size) }
+    }
+}
+
+private struct DuoUnread: View {
+    let room: SyncedRoom
+    @AppStorage private var marker: String
+    init(room: SyncedRoom, key: String) {
+        self.room = room
+        _marker = AppStorage(wrappedValue: "", key + ".seen")
+    }
+    var body: some View {
+        let count = marker.isEmpty ? 0 : room.unread(after: marker)
+        ZStack {
+            if count > 0 {
+                Text(count > 99 ? "99+" : String(count)).font(.caption2.bold()).foregroundStyle(.white)
+                    .padding(4).background(Color.red, in: Capsule()).offset(x: 7, y: -5)
+            }
+        }.onAppear { if marker.isEmpty { marker = room.replyIDs.last ?? "-" } }
+    }
+}
+
+private struct DuoReadMarker: ViewModifier {
+    let room: SyncedRoom
+    let key: String
+    let following: Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var visible = false
+    func mark() {
+        guard phase == .active, following, visible else { return }
+        UserDefaults.standard.set(room.replyIDs.last ?? "-", forKey: key + ".seen")
+    }
+    func body(content: Content) -> some View {
+        content.onAppear { visible = true; mark() }.onDisappear { visible = false }
+            .onChange(of: phase) { _, _ in mark() }
+            .onChange(of: following) { _, _ in mark() }
+            .onChange(of: room.replyIDs.last) { _, _ in mark() }
+    }
+}
+
+private struct DuoRoomTools: View {
+    @Bindable var store: BotArkStore
+    let room: SyncedRoom
+    let key: String
+    @Binding var draft: String
+    @AppStorage("duo.room.icons") private var icons = Data()
+    @State private var importing = false
+    @State private var issue: String?
+    static func symbols(_ data: Data) -> [String:String] {
+        (try? JSONDecoder().decode([String:String].self, from: data)) ?? [:]
+    }
+    private func icon(_ symbol: String?) {
+        var values = Self.symbols(icons)
+        values[key] = symbol
+        if let encoded = try? JSONEncoder().encode(values) { icons = encoded }
+    }
+    private func importText(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { issue = "请选择普通文本文件"; return }
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let bytes = try handle.read(upToCount: DuoRoomText.limit + 1) ?? Data()
+            guard let quote = DuoRoomText.snippet(bytes, name: url.lastPathComponent) else {
+                issue = "请选择不超过 32 KB 的非空 UTF-8 文本"; return
+            }
+            guard key == store.roomKey(room.id) else { return }
+            draft += (draft.isEmpty ? "" : "\n\n") + quote
+        } catch { issue = "无法读取文件，请先下载到本机。" }
+    }
+    var body: some View {
+        let count = store.stagedRooms.count(key)
+        let watching = store.watchingRooms.contains(key)
+        Menu {
+            if room.coordinatorId == nil && !room.members.isEmpty {
+                Button("@ 全部成员 · 插入草稿") {
+                    let names = room.members.map { "@" + $0.name }.joined(separator: " ") + " "
+                    if !draft.hasPrefix(names) { draft = names + draft }
+                }
+            } else { Text("此群由管理员先接收任务") }
+            Button("导入文本到草稿（@ 转为 [at]）") { importing = true }
+            Section("本机待发 · 退出应用清空，不自动发送") {
+                Button("暂存当前草稿") {
+                    if store.stagedRooms.push(key, draft) { draft = "" }
+                    else { issue = "草稿为空、超过 128 KB 或已暂存 10 条。" }
+                }.disabled(draft.isEmpty)
+                Button("取回下一条（\(count)）") {
+                    if let next = store.stagedRooms.take(key, into: draft) { draft = next }
+                }.disabled(!draft.isEmpty || count == 0)
+            }
+            if room.running || watching {
+                Button(watching ? "取消本轮提醒" : "本轮结束提醒我（连接期间）") {
+                    if watching { store.watchingRooms.remove(key) }
+                    else { store.watchingRooms.insert(key) }
+                }
+            }
+            Menu("群头像 · 仅此手机") {
+                ForEach(["📝","💡","🎯","🧠","📚","🛠️","🎨","🚀"], id: \.self) { s in
+                    Button(s) { icon(s) }
+                }
+                Button("恢复成员头像") { icon(nil) }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: watching ? "bell.fill" : "plus.circle")
+                if count > 0 { Text(String(count)).font(.caption.bold()) }
+            }.frame(minWidth: 36, minHeight: 32)
+        }.accessibilityLabel("群聊工具")
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.text, .json, .commaSeparatedText]) { result in
+            do { importText(try result.get()) } catch { issue = "文件未导入" }
+        }
+        .alert("群聊工具", isPresented: Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })) {
+            Button("好") { issue = nil }
+        } message: { Text(issue ?? "") }
     }
 }

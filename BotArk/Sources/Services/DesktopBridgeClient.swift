@@ -32,7 +32,7 @@ public actor DesktopBridgeClient {
     /// (their closed PlatformId enum would fail snapshot decoding).
     /// `room-create-v1`: this build can create collaboration rooms on a desktop
     /// that echoes the same capability back in `/pair`, `/snapshot`, and WS snapshots.
-    static let syncCapabilities = "orca-platform-v1,room-create-v1,decisions-v1"
+    static let syncCapabilities = "orca-platform-v1,room-create-v1,decisions-v1,secret-input-v1"
     public static let roomCreateCapability = "room-create-v1"
 
     private let session: URLSession
@@ -310,7 +310,7 @@ public actor DesktopBridgeClient {
         _ = try? await session.data(for: req)
     }
 
-    func submitDecision(_ card: DuoDecision, option: DuoDecision.Option, desktop: PairedDesktopInfo) async throws {
+    func submitDecision(_ card: DuoDecision, option: DuoDecision.Option, desktop: PairedDesktopInfo, input: String? = nil, scope: String? = nil) async throws {
         guard card.accepts(option),
               let url = DuoDecision.secureEndpoint("https://\(desktop.activeHost):\(desktop.port)", card),
               url.host == desktop.activeHost, url.port == desktop.port else { throw DesktopBridgeError.invalidResponse("审批已失效") }
@@ -318,8 +318,15 @@ public actor DesktopBridgeClient {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(desktop.deviceToken)", forHTTPHeaderField: "Authorization")
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["optionId":option.id,"clientRequestId":UUID().uuidString])
-        let (data, response) = try await session.data(for: req, delegate: DecisionNoRedirect())
+        guard let body = card.payload(option, input: input, scope: scope) else { throw DesktopBridgeError.invalidResponse("请求无效") }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        let isolated = URLSession(configuration: config)
+        defer { isolated.invalidateAndCancel() }
+        let (data, response) = try await isolated.data(for: req, delegate: DecisionNoRedirect())
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let result = try? JSONDecoder().decode(DuoDecisionResult.self, from: data), result.confirms(card.id,option.id) else {
             throw DesktopBridgeError.invalidResponse("未获桌面确认，请刷新审批列表。")

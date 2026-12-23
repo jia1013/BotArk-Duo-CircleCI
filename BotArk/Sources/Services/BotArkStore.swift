@@ -120,6 +120,11 @@ public final class BotArkStore {
     private(set) var decidingID: String?
     private var secureReviewEpoch: UUID?
     var secureReviewReady: Bool { supportsInbox && secureReviewEpoch == socketEpoch }
+    private var verifiedSecrets: [DuoDecision] = []
+    func canReviewSecret(_ card: DuoDecision) -> Bool {
+        secureReviewReady && desktopCapabilities.contains("secret-input-v1") && card.pending() &&
+        verifiedSecrets.filter { $0.id == card.id } == [card]
+    }
     func checkSecureReview() async {
         guard supportsInbox, let desktop = pairedDesktop else { return }
         let epoch = socketEpoch
@@ -127,6 +132,7 @@ public final class BotArkStore {
         do {
             let fresh = try await bridge.fetchSnapshotState(desktop: desktop, secureReview: true)
             guard epoch == socketEpoch, pairedDesktop == desktop, fresh.capabilities.contains("decisions-v1") else { return }
+            verifiedSecrets = fresh.capabilities.contains("secret-input-v1") ? (fresh.snapshot.decisions ?? []).filter { $0.isDSSecret } : []
             secureReviewEpoch = epoch
             decisionNotice = "HTTPS 复核可用，提交前将再次检查请求。"
         } catch { if epoch == socketEpoch { decisionNotice = "当前桌面桥接未提供可验证的 HTTPS，请在电脑处理新审批。" } }
@@ -159,7 +165,8 @@ public final class BotArkStore {
             decisionNotice = supportsInbox ? "审批已刷新" : "桌面仅提供旧版审批"
         } catch { if epoch == socketEpoch { decisionNotice = "刷新失败，请检查连接" } }
     }
-    func submitChoice(_ card: DuoDecision, _ option: DuoDecision.Option) async {
+    func submitChoice(_ card: DuoDecision, _ option: DuoDecision.Option, input: String? = nil, scope: String? = nil) async {
+        guard !card.isDSSecret || canReviewSecret(card) else { decisionNotice = "请重新验证桌面请求"; return }
         guard decidingID == nil, secureReviewReady, let desktop = pairedDesktop,
               inbox.contains(card), card.accepts(option) else { decisionNotice = "审批已变化，请刷新"; return }
         let epoch = socketEpoch
@@ -174,14 +181,15 @@ public final class BotArkStore {
             catch { decisionNotice = "无法通过 HTTPS 复核，未提交。请在电脑处理。"; return }
             guard socketEpoch == epoch, pairedDesktop == desktop, supportsInbox else { return }
             guard fresh.capabilities.contains("decisions-v1"),
+                  !card.isDSSecret || (canReviewSecret(card) && fresh.capabilities.contains("secret-input-v1")),
                   fresh.snapshot.decisions?.filter({ $0.id == card.id }) == [card],
                   inbox.contains(card), card.accepts(option) else {
                 decisionNotice = "已过期或内容已变化，未提交。请刷新。"; return
             }
-            try await bridge.submitDecision(card, option: option, desktop: desktop)
+            try await bridge.submitDecision(card, option: option, desktop: desktop, input: input, scope: scope)
             guard socketEpoch == epoch, pairedDesktop == desktop else { return }
             snapshot.decisions?.removeAll { $0 == card }
-            if let id = card.approvalId { snapshot.approvals[card.accountId]?.removeAll { $0.id == id } }
+            if !card.isDSSecret, let id = card.approvalId { snapshot.approvals[card.accountId]?.removeAll { $0.id == id } }
             decisionNotice = "电脑已确认 · " + option.label
         } catch {
             if epoch == socketEpoch { decisionNotice = "结果未确认，请在电脑端核对，勿重复提交。" }
@@ -262,6 +270,8 @@ public final class BotArkStore {
             await bridge.disconnectWebSocket()
             probeMillis = await bridge.probeMillis
             self.pairedDesktop = info
+            watchingRooms.removeAll()
+            stagedRooms = DuoRoomQueue()
             self.desktopCapabilities = Set(info.serverCapabilities ?? [])
             KeychainStore.savePairedDesktop(info)
             if !directCreds.isEmpty {
@@ -346,6 +356,8 @@ public final class BotArkStore {
     }
 
     public func unpairDesktop() {
+        stagedRooms = DuoRoomQueue()
+        watchingRooms.removeAll()
         routeTask?.cancel()
         needsRouteRefresh = false
         probeMillis = nil
@@ -693,11 +705,7 @@ public final class BotArkStore {
     /// (1-1 only on desktop), phone-local standalone bots, and offline bots.
     public var eligibleRoomBots: [SyncedBot] {
         snapshot.bots.filter { bot in
-            bot.platformId.supportsCollabRooms &&
-            !bot.isStandaloneWeb &&
-            !bot.id.hasPrefix("bot_ios_") &&
-            directCredential(for: bot) == nil &&
-            status(for: bot).isLive
+            bot.canJoinDesktopRoom(snapshot.accounts[bot.activeAccountId])
         }
     }
 
@@ -789,13 +797,26 @@ public final class BotArkStore {
         return roomId
     }
 
-    public func sendRoomMessage(roomId: String, text: String) async {
+    var stagedRooms = DuoRoomQueue()
+    var watchingRooms = Set<String>()
+    func roomKey(_ id: String) -> String {
+        let owner = pairedDesktop?.deviceId ?? "unpaired"
+        return "duo.room.\(owner.utf8.count):\(owner):\(id)"
+    }
+    private var sendingRooms = Set<String>()
+    func isSubmitting(_ roomId: String) -> Bool { sendingRooms.contains(roomId) }
+
+    func sendRoomMessage(roomId: String, text: String) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return "请输入消息" }
         guard let desktop = pairedDesktop, connectionState.isBridgeConnected else {
-            lastError = String(localized: "Connect to the desktop app to message collaboration rooms.")
-            return
+            return String(localized: "Connect to the desktop app to message collaboration rooms.")
         }
+        guard let room = snapshot.collaborationRooms.first(where: { $0.id == roomId }),
+              room.canStartBrief, sendingRooms.insert(roomId).inserted else {
+            return "本轮尚未结束或群聊不可用，未发送。"
+        }
+        defer { sendingRooms.remove(roomId) }
         let clientMsgId = "ios_room_\(UUID().uuidString.lowercased())"
         var userMsg = SyncedRoomMessage(
             id: clientMsgId,
@@ -816,11 +837,13 @@ public final class BotArkStore {
             if messageId != clientMsgId {
                 removeLocalRelayRoomMessage(roomId: roomId, messageId: clientMsgId)
             }
+            return nil
         } catch {
             updateLocalRelayRoomMessage(roomId: roomId, messageId: clientMsgId) { msg in
                 msg.delivery = "failed"
                 msg.error = error.localizedDescription
             }
+            return "未确认送达，请先核对电脑端，避免重复发送。"
         }
     }
 
@@ -1020,7 +1043,12 @@ public final class BotArkStore {
         if connectionState.isBridgeConnected, let previous = snapshot.rooms {
             for room in incoming.rooms ?? [] {
                 guard let prior = previous.first(where: { $0.id == room.id }) else { continue }
-                if let error = room.error, !error.isEmpty, error != prior.error {
+                let finished = prior.running && !room.running
+                let failed = room.error?.isEmpty == false && room.error != prior.error
+                let concluded = room.isFinal && !prior.isFinal
+                if (finished || failed || concluded), watchingRooms.remove(roomKey(room.id)) != nil {
+                    postLocalNotification(title: "BotArk", body: failed ? "关注的群聊出现错误" : "关注的群聊本轮已结束", category: "room")
+                } else if let error = room.error, !error.isEmpty, error != prior.error {
                     postLocalNotification(title:"BotArk", body:"协作房间出现错误",category:"room")
                 } else if room.isFinal && !prior.isFinal {
                     postLocalNotification(title:"BotArk", body:"协作房间已有结论",category:"room")

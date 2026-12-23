@@ -135,7 +135,20 @@ struct DuoDecisionCard: View {
                 if let deadline = card.expiresAt {
                     Text(Date(timeIntervalSince1970: deadline / 1000),style:.relative).font(.caption)
                 }
-                if !store.secureReviewReady {
+                if card.isDSSecret {
+                    if !card.pending(at: clock.date.timeIntervalSince1970 * 1000) {
+                        Text("已过期")
+                    } else if let meta = card.secretInput, store.canReviewSecret(card) {
+                        DuoSecretForm(store: store, card: card, meta: meta)
+                    } else {
+                        Text("安全请求只读。可在电脑或 DS Bot 原页面处理，勿发到聊天。")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if store.desktopCapabilities.contains("secret-input-v1") {
+                            Button("验证此请求 · HTTPS") { Task { await store.checkSecureReview() } }
+                        }
+                        DuoPortalButton()
+                    }
+                } else if !store.secureReviewReady {
                     Text("只读 · 请在电脑端处理").font(.caption).foregroundStyle(.secondary)
                 } else if card.pending(at: clock.date.timeIntervalSince1970 * 1000) {
                     ForEach(card.options) { option in
@@ -154,5 +167,54 @@ struct DuoDecisionCard: View {
             Button("取消",role:.cancel) {}
             Button(selected.label) { Task { await store.submitChoice(card,selected) } }
         } message: { selected in Text(verbatim: card.title + "\n" + (card.detail ?? "") + "\n" + selected.label) }
+    }
+}
+
+private struct DuoSecretForm: View {
+    @Bindable var store: BotArkStore
+    let card: DuoDecision
+    let meta: SyncedDecisionSecretInput
+    @Environment(\.scenePhase) private var scene
+    @State private var value = ""
+    @State private var scope = "bot"
+    @State private var replacing = false
+    private func send(_ opt: DuoDecision.Option, fill: Bool) {
+        let input = fill ? value : nil
+        let selection = fill && meta.allowsScope ? scope : nil
+        value = ""
+        Task { await store.submitChoice(card, opt, input: input, scope: selection) }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: meta.botName + " · " + meta.name + " · " + meta.delivery)
+            if meta.readOnly == true { Text("只读，请在电脑处理") }
+            else if meta.locked == true { Text("请在电脑解锁保险库") }
+            else if meta.kind == "fill" || replacing {
+                if let opt = card.options.first(where: { $0.id == (replacing ? "replace" : "fill") }), card.accepts(opt) {
+                    SecureField("仅提交给已验证的桌面端", text: $value)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                    if meta.allowsScope {
+                        Picker("使用范围", selection: $scope) { Text("仅此 Bot").tag("bot"); Text("全部 Bot").tag("all") }
+                    }
+                    Button(opt.label) { send(opt, fill: true) }
+                        .disabled(card.payload(opt, input: value, scope: meta.allowsScope ? scope : nil) == nil)
+                }
+                if replacing { Button("返回授权") { value = ""; replacing = false } }
+            } else if meta.kind == "allow" {
+                if let opt = card.options.first(where: { $0.id == "allow" }), card.accepts(opt) {
+                    Button("允许使用已有值") { send(opt, fill: false) }
+                }
+                if card.options.contains(where: { $0.id == "replace" && card.accepts($0) }) {
+                    Button("替换已有值") { replacing = true }
+                }
+            }
+            if let opt = card.options.first(where: { $0.id == "cancel" }), card.accepts(opt) {
+                Button("取消此请求", role: .destructive) { send(opt, fill: false) }
+            }
+        }
+        .disabled(store.decidingID != nil).privacySensitive()
+        .onDisappear { value = "" }
+        .onChange(of: scene) { _, phase in if phase != .active { value = "" } }
+        .onChange(of: card) { _, _ in value = ""; scope = "bot"; replacing = false }
     }
 }

@@ -142,7 +142,7 @@ public struct SyncedGroup: Codable, Identifiable, Equatable, Sendable {
         // Older snapshots stored the default in the language active at creation.
         // User-named groups, including names received from a desktop, are data.
         guard id == Self.standaloneDefault.id,
-              name == Self.standaloneDefault.name || name == "个人智能体" else { return name }
+              name == Self.standaloneDefault.name || name == "个人智能体" || name == "개인 에이전트" else { return name }
         return bundle.localizedString(forKey: Self.standaloneDefault.name, value: nil, table: nil)
     }
 }
@@ -186,6 +186,12 @@ public struct SyncedBot: Codable, Identifiable, Equatable, Sendable {
     public var activeSessionId: String?
     public var standaloneUrl: String?
     public var lastActivityAt: Double
+
+    // A local fallback key does not change ownership of a desktop bot.
+    func canJoinDesktopRoom(_ account: SyncedAccount?) -> Bool {
+        guard let account, account.id == activeAccountId, account.platformId == platformId else { return false }
+        return platformId.supportsCollabRooms && !isStandaloneWeb && !id.hasPrefix("bot_ios_") && account.status.isLive
+    }
 
     public var isPhoneHermes: Bool {
         platformId == .hermes && id.hasPrefix("bot_ios_hermes_") && activeAccountId.hasPrefix("acc_ios_hermes_")
@@ -460,6 +466,15 @@ public struct SyncedRoomTaskCounts: Codable, Equatable, Sendable {
     public let failed: Int
     public let total: Int
 
+    var summaryText: String {
+        var parts = [String]()
+        if open > working { parts.append("\(open - working) 排队") }
+        if working > 0 { parts.append("\(working) 进行中") }
+        parts.append("\(done) 完成")
+        if failed > 0 { parts.append("\(failed) 失败") }
+        return parts.joined(separator: " · ")
+    }
+
     public init(open: Int = 0, working: Int = 0, done: Int = 0, failed: Int = 0, total: Int = 0) {
         self.open = open
         self.working = working
@@ -524,6 +539,8 @@ enum DuoPortal {
     }
 }
 public struct SyncedRoom: Codable, Identifiable, Equatable, Sendable {
+    var canStartBrief: Bool { !running && liveReply == nil }
+
     public var memory: DuoRoomMemory? = nil
     public var promptBudget: DuoRoomBudget? = nil
     public let id: String
@@ -1000,6 +1017,45 @@ public struct MobileWsEnvelope: Codable, Sendable {
     public let pending: [SyncedApproval]?
     public let capabilities: [String]?
 }
+public struct SyncedDecisionSecretInput: Codable, Equatable, Sendable {
+    public let requestId: String
+    public let name: String
+    public let kind: String
+    public let delivery: String
+    public let botName: String
+    public let purpose: String?
+    public let minLength: Int
+    public let allowsScope: Bool
+    public let locked: Bool?
+    public let readOnly: Bool?
+
+    public init(
+        requestId: String,
+        name: String,
+        kind: String,
+        delivery: String,
+        botName: String,
+        purpose: String? = nil,
+        minLength: Int = 4,
+        allowsScope: Bool = false,
+        locked: Bool? = nil,
+        readOnly: Bool? = nil
+    ) {
+        self.requestId = requestId
+        self.name = name
+        self.kind = kind
+        self.delivery = delivery
+        self.botName = botName
+        self.purpose = purpose
+        self.minLength = minLength
+        self.allowsScope = allowsScope
+        self.locked = locked
+        self.readOnly = readOnly
+    }
+    public var canFillOrAllow: Bool { locked != true && readOnly != true }
+    public var canCancel: Bool { readOnly != true }
+}
+
 public struct DuoDecision: Codable, Identifiable, Equatable, Sendable {
     static func covers(_ cards: [Self]?, _ account: String, _ approval: String) -> Bool {
         guard !approval.isEmpty else { return false }
@@ -1021,6 +1077,8 @@ public struct DuoDecision: Codable, Identifiable, Equatable, Sendable {
     let createdAt: Double
     let expiresAt: Double?
     let options: [Option]
+    let secretInput: SyncedDecisionSecretInput?
+    var isDSSecret: Bool { source == "ds-bot-secret" || secretInput != nil || id.hasPrefix("ds-bot-secret:") }
     var isVault: Bool { source == "internal" && id.hasPrefix("credential:") }
     func pending(at ms: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
         status == "pending" && (expiresAt.map { $0 > ms } ?? true)
@@ -1030,7 +1088,36 @@ public struct DuoDecision: Codable, Identifiable, Equatable, Sendable {
         return "/api/mobile/v1/decisions/\(value)/decide"
     }
     func accepts(_ option: Option) -> Bool {
-        pending() && option.opensUrl == nil && !option.id.isEmpty && options.filter { $0.id == option.id } == [option]
+        guard pending(), option.opensUrl == nil, !option.id.isEmpty,
+              options.filter({ $0.id == option.id }) == [option] else { return false }
+        guard isDSSecret else { return true }
+        guard let meta = secretInput, source == "ds-bot-secret", platformId == "ds-bot",
+              !accountId.isEmpty, !meta.requestId.isEmpty, approvalId == meta.requestId,
+              id == "ds-bot-secret:\(accountId):\(meta.requestId)", meta.canCancel,
+              ["vault","ref","file"].contains(meta.delivery) else { return false }
+        if option.id == "cancel" { return true }
+        guard meta.canFillOrAllow else { return false }
+        switch option.id {
+        case "fill": return meta.kind == "fill" && meta.allowsScope == (meta.delivery == "vault")
+        case "allow", "replace": return meta.kind == "allow" && meta.delivery == "vault" && !meta.allowsScope
+        default: return false
+        }
+    }
+
+    func payload(_ option: Option, input: String?, scope: String?) -> [String:String]? {
+        guard accepts(option) else { return nil }
+        var data = ["optionId":option.id, "clientRequestId":UUID().uuidString]
+        guard isDSSecret, let meta = secretInput, ["fill","replace"].contains(option.id) else {
+            return input == nil && scope == nil ? data : nil
+        }
+        guard let input, !input.contains("\0"), input.utf16.count <= 16384,
+              input.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count >= max(4,meta.minLength) else { return nil }
+        if meta.allowsScope {
+            guard let scope, ["bot","all"].contains(scope) else { return nil }
+            data["secretScope"] = scope
+        } else if scope != nil { return nil }
+        data["secretValue"] = input
+        return data
     }
 }
 struct DuoDecisionResult: Decodable {
@@ -1038,5 +1125,42 @@ struct DuoDecisionResult: Decodable {
     let decisionId, optionId, status, code: String?
     func confirms(_ id: String, _ choice: String) -> Bool {
         ok && status == "resolved" && decisionId == id && optionId == choice
+    }
+}
+
+struct DuoRoomQueue {
+    private var drafts = [String:[String]]()
+    func count(_ key: String) -> Int { drafts[key]?.count ?? 0 }
+    mutating func push(_ key: String, _ value: String) -> Bool {
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              value.utf8.count <= 128 * 1024, count(key) < 10 else { return false }
+        drafts[key, default: []].append(value)
+        return true
+    }
+    mutating func take(_ key: String, into current: String) -> String? {
+        guard current.isEmpty, count(key) > 0 else { return nil }
+        return drafts[key]?.removeFirst()
+    }
+}
+
+extension SyncedRoom {
+    var replyIDs: [String] {
+        messages.filter { !$0.isUser && $0.notice != true && $0.author != "Tool" && !$0.isLocalRelayMessage }.map(\.id)
+    }
+    func unread(after last: String) -> Int {
+        let ids = replyIDs
+        guard let pos = ids.lastIndex(of: last) else { return ids.count }
+        return ids.count - pos - 1
+    }
+}
+
+enum DuoRoomText {
+    static let limit = 32768
+    static func snippet(_ data: Data, name: String) -> String? {
+        guard data.count <= limit, !data.contains(0), let s = String(data: data, encoding: .utf8),
+              !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        // Keep mentions in quoted material from assigning more members.
+        let quote = (name + "\n" + s).replacingOccurrences(of: "@", with: "[at]").replacingOccurrences(of: "＠", with: "[at]")
+        return "【引用资料，仅作参考】\n" + quote + "\n【资料结束】"
     }
 }
